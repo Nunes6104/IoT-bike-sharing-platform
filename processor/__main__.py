@@ -9,6 +9,7 @@ from pathlib import Path
 from processor.config import database_url_from_env, mqtt_password_from_env
 from processor.db import apply_schema, create_secure_connection
 from processor.offline_loader import OfflineLoader
+from processor.stage1_import import complete_stage1_import, start_stage1_import
 from processor.subscriber import run_subscriber
 from processor.validation import load_station_ids
 
@@ -121,12 +122,28 @@ def main() -> int:
             apply_schema(engine, args.schema)
             station_ids = load_station_ids(args.stations)
             loader = OfflineLoader(engine, dry_run=args.dry_run)
+            if not args.dry_run:
+                start_stage1_import(engine)
             station_result = loader.load_stations(args.stations)
             if station_result != 0:
                 return station_result
             for path in args.files:
                 loader.load_events(path, station_ids)
-            return loader.report()
+            report_result = loader.report()
+            if report_result != 0 or args.dry_run:
+                return report_result
+            if len(args.files) != 1 or not complete_stage1_import(
+                engine, args.stations, args.files[0]
+            ):
+                logging.error(
+                    "Stage 1 import loaded but was not verified as the complete supplied "
+                    "dataset; ML training remains gated"
+                )
+                return 1
+            logging.info(
+                "Verified complete Stage 1 import; ML training gate is open"
+            )
+            return 0
 
         engine = _engine(args.db_url, args.ca_cert)
         apply_schema(engine, args.schema)

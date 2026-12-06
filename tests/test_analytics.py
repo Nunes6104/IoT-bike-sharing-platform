@@ -115,6 +115,22 @@ class AnalyticsTests(unittest.TestCase):
         self.assertEqual(result["station_utilization"][0]["observed_status_updates"], 0)
         self.assertIsNone(result["station_utilization"][0]["empty_update_share"])
 
+    def test_conflicting_ride_is_diagnosed_and_excluded_from_metrics(self):
+        with self.engine.begin() as connection:
+            first = self._trip("ride-conflict", "2024-03-20T04:00:00-04:00")
+            changed = self._trip("ride-conflict", "2024-03-20T04:00:00-04:00")
+            changed["duration_s"] = 7200
+            self._insert_event(connection, 5, first)
+            self._insert_event(connection, 6, changed)
+
+        result = AnalyticsService(self.engine).summarize(
+            "2024-03-20T00:00:00-04:00",
+            "2024-03-20T06:00:00-04:00",
+            "day",
+        )
+        self.assertEqual(result["summary"]["conflicting_ride_records"], 1)
+        self.assertEqual(result["summary"]["completed_trips"], 1)
+
     def test_analytics_uses_live_stage2_and_ignores_archived_stage2_rows(self):
         with self.engine.begin() as connection:
             self._insert_event(

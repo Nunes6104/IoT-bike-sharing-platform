@@ -42,18 +42,19 @@ Prerequisites: Docker Desktop with Compose, Python 3.11 or later, and OpenSSL. R
 Copy-Item .env.example .env
 # Edit .env and set GROUP_NUMBER to your assigned two-digit group.
 python infrastructure\setup_local.py
-docker compose up -d --build --wait
+docker compose up -d --build
+docker compose up -d --wait processor
 ```
 
-The setup script reads `GROUP_NUMBER` from `.env`, creates local-only credentials and development certificates in `.local/`, and refuses to overwrite an existing `.local/` directory. It uses Docker to generate broker and dashboard password hashes. Do not commit `.local/` or its keys/passwords.
+The setup script reads `GROUP_NUMBER` from `.env`, creates local-only credentials and development certificates in `.local/`, and refuses to overwrite an existing `.local/` directory. It uses Docker to generate broker and dashboard password hashes. Do not commit `.local/` or its keys/passwords. The ML service intentionally remains unhealthy until the Stage 1 load is verified; wait only for `processor` before loading the dataset, then the ML service becomes healthy after its next successful refresh.
 
-MQTT topics use the configured group, for example `idc/fcXX/status/<station_id>`, `idc/fcXX/trips/started`, and `idc/fcXX/trips/ended`. The Compose MQTT listener is TLS on port 1883. Set `MQTT_BIND` in `.env` to control its host binding; the default permits remote clients, so expose it only on a trusted network and distribute the development CA securely.
+MQTT topics use the configured group, for example `idc/fcXX/status/<station_id>`, `idc/fcXX/trips/started`, and `idc/fcXX/trips/ended`. The Compose MQTT listener is TLS on port 1883 and binds to loopback by default for local-only access. To allow remote clients, explicitly set `MQTT_BIND=0.0.0.0` in `.env`; do so only on a trusted, firewalled network. Remote clients still need valid broker credentials, topic ACL permissions, a trusted CA, and a broker certificate whose SAN matches the hostname or IP they use.
 
 The Node-RED page is at **https://localhost:1880/bike-sharing**. The editor and HTTP flows require basic authentication (`admin`); the generated password is in `.local/dashboard/admin.password`. The browser must trust `.local/certs/ca.crt` to avoid a certificate warning.
 
 The station map is available at **https://localhost:1880/bike-sharing/map**. Analytics and map pages refresh sequentially every five seconds while active, pause while the browser tab is hidden, retain the last successful view on failures, and retry transient errors. English and Portuguese (Portugal) labels are available without a page reload. Displayed results use `dd/mm/yyyy hh:mm` and the source UTC−04:00 offset; native date/time filter formatting depends on the browser.
 
-Station profiles are available at **https://localhost:1880/bike-sharing/profiles**. They refresh every 30 seconds and use the selected date range by local calendar day. The dedicated ML service refreshes persisted profiles every `ML_REFRESH_SECONDS` (default 60 seconds); the initial ML model is created after Stage 1 data is available. If the Stage 2 replay is still running, the service updates the affected daily profiles on its next refresh.
+Station profiles are available at **https://localhost:1880/bike-sharing/profiles**. They refresh every 30 seconds and use the selected date range by local calendar day. The dedicated ML service refreshes persisted profiles every `ML_REFRESH_SECONDS` (default 60 seconds); it trains only after the full supplied Stage 1 import is verified. If the Stage 2 replay is still running, the service updates the affected daily profiles on its next refresh.
 
 After changing processor, ML, or dashboard code, run `docker compose up -d --build --wait processor ml-processor dashboard` to replace outdated images. Port 8765 is not a project service. The dashboard reads committed data from the processor and database, not directly from Mosquitto; Stage 2 MQTT messages appear only when the replay publisher is running or has already published them.
 
@@ -126,4 +127,4 @@ Useful logs: `docker compose logs processor`, `docker compose logs mosquitto`, a
 - Dataset validation, Compose infrastructure, and Stage 1 persistence are implemented.
 - MQTT Stage 2 replay, durable ingestion, calculations, and the historical dashboard are implemented.
 - Stage 1 unsupervised profiling, Stage 2 daily assignments/evolution, and explainable underuse/occupancy flags are implemented. Model choice uses unlabeled clustering metrics and does not claim classification accuracy.
-- Active-trip UI and automatic rebalancing recommendations remain outside the current implementation.
+- The Stage 2 open-trip table and map are implemented; automatic rebalancing recommendations remain outside the current implementation.

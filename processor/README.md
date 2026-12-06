@@ -33,4 +33,13 @@ The dashboard requests `/api/analytics`, `/api/stations/latest`, and the `/api/m
 
 Offline inputs must have Stage 1 sequence values and are stored in `events`; MQTT inputs must have Stage 2 sequence values and are stored in `online_events`. Both streams are keyed by the observed source `seq`. Identical deliveries are no-ops; a changed payload with an existing sequence is audited without replacing the original. Invalid MQTT payloads and stage-mismatched events are quarantined. Source JSON and UTC-converted timestamps are retained. Fare and energy calculations are isolated in `calculations.py`; trips with missing coordinates do not receive invented e-bike energy.
 
+The official Stage 1 load starts by invalidating the durable completion marker. The loader opens the ML gate only after the supplied station and event files match their expected SHA-256 identities, persisted event payloads cover every sequence from 1 through 53,724, and all 83 persisted station records match the source. Failed or interrupted loads remain explicitly unverified; dry runs never open the gate. Re-run the documented full Stage 1 command after an interruption.
+
+## Data-quality policy
+
+- Trip durations below 60 seconds or above 24 hours are warning-bearing records. The raw payload remains persisted and these warnings are included in analytics summaries. The thresholds are implementation policy, not PDF requirements, and 60 seconds/24 hours themselves are not warnings.
+- Valid and warning-bearing trips are included in totals, fares, energy, and station metrics. A `ride_id` with identical payload repetitions is counted once. If payloads for the same `ride_id` conflict (with sequence excluded from the fingerprint), the entire ride is excluded consistently from analytics and ML and reported in diagnostics. Identical repetitions are counted only once; the source event conflicts remain auditable.
+- Missing status reports remain unknown. The latest snapshot reports status report age relative to the latest observed committed event and marks a report stale after 30 minutes as implementation policy. Missing reports do not imply zero bikes/docks and are never elapsed time empty/full estimates.
+- Inventory diagnostics compare only two observed, non-rejected status reports. A non-zero bike/dock delta is evidence of a change; it does not infer whether trips or operator rebalancing caused it.
+
 Run focused or full tests from the repository root with `python -m unittest discover -s tests -v`.

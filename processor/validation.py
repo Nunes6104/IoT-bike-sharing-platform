@@ -14,6 +14,11 @@ TIMESTAMP_PATTERN = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?-04:00$"
 )
 
+# Implementation policy: preserve raw trips and add warnings outside these boundaries.
+# These values are not PDF requirements; downstream metrics explicitly include warnings.
+SHORT_TRIP_SECONDS = 60
+LONG_TRIP_SECONDS = 24 * 60 * 60
+
 
 @dataclass(frozen=True)
 class Issue:
@@ -166,6 +171,12 @@ def validate_event(event: dict[str, Any], station_ids: set[str]) -> list[Issue]:
             timestamp("started_at")
             timestamp("ended_at")
             integer("duration_s", 0)
+            duration = event.get("duration_s")
+            if type(duration) is int:
+                if duration < SHORT_TRIP_SECONDS:
+                    warning("duration_s", "trip duration is shorter than 60 seconds")
+                elif duration > LONG_TRIP_SECONDS:
+                    warning("duration_s", "trip duration is longer than 24 hours")
             station("end_station_id", True)
             coordinate("end_lat", 90, True)
             coordinate("end_lng", 180, True)

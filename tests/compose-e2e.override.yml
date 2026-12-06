@@ -1,0 +1,7 @@
+services:
+  mosquitto:
+    ports: !override
+      - "127.0.0.1:28883:1883"
+  dashboard:
+    ports: !override
+      - "127.0.0.1:21880:1880"

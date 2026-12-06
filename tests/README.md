@@ -5,6 +5,7 @@ This folder contains unit and local integration tests for data validation, inges
 ## Coverage
 
 - Parsing, event validation, source timezone handling, and station references.
+- Compose MQTT loopback/remote binding and broker TLS, authentication, and ACL configuration.
 - Offline loading, duplicate event handling, conflict audit, and rejected-payload quarantine.
 - Stage 1/Stage 2 source routing, immutable offline records, and live-query exclusion of archived MQTT rows.
 - Fare rounding, e-bike energy, missing coordinates, time-range boundaries, and trend aggregation.
@@ -13,9 +14,13 @@ This folder contains unit and local integration tests for data validation, inges
 - Stage 2 active-trip snapshots, including matched starts/ends, historical Stage 1 starts, and rejected end events.
 - MQTT topic routing, replay interval scaling, checkpoint resume, and failed publish handling.
 - Station/day feature windows, trip de-duplication, missing energy/occupancy, clustering model persistence/prediction, explainable flags, and authenticated ML API range/evolution behavior.
-- The dataset-backed SQLite loader integration test.
+- The dataset-backed SQLite loader integration test (discovered by `unittest`).
 
 The tests do not replace the Docker integration checks for real MySQL TLS, broker TLS, or Node-RED. Those services must be started separately for end-to-end verification.
+
+## Compose end-to-end verification
+
+For isolated Compose runs, use [`compose-e2e.override.yml`](compose-e2e.override.yml) to bind MQTT and dashboard to loopback on alternate ports. Choose a unique Compose project name so its named volumes do not overlap the normal project. Follow the setup, import, replay, recovery, and cleanup commands in the [dated E2E verification record](compose-e2e-verification-2026-12-04.md). The record distinguishes checks that passed from checks not performed.
 
 ## Run
 

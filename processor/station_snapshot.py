@@ -10,6 +10,9 @@ from sqlalchemy import Engine, text
 from processor.dataset import STAGE2_SEQUENCE_START
 
 
+STALE_STATUS_SECONDS = 30 * 60
+
+
 _SNAPSHOT_QUERY = """
     WITH source_events AS (
         SELECT seq, type, ts_utc, payload, validation_status, validation_reason
@@ -47,11 +50,16 @@ _SNAPSHOT_QUERY = """
         r.payload AS status_payload,
         r.validation_status,
         r.validation_reason,
+        r_previous.seq AS previous_seq,
+        r_previous.ts_utc AS previous_status_ts_utc,
+        r_previous.payload AS previous_status_payload,
         latest_event.event_time AS latest_event_time
     FROM latest_event
     LEFT JOIN stations AS s ON 1 = 1
     LEFT JOIN ranked_statuses AS r
         ON r.station_id = s.station_id AND r.rank_order = 1
+    LEFT JOIN ranked_statuses AS r_previous
+        ON r_previous.station_id = s.station_id AND r_previous.rank_order = 2
     ORDER BY s.station_id
     """
 
@@ -123,6 +131,46 @@ def _validation_warnings(reason: str | None) -> list[dict[str, str]]:
         }]
 
 
+def _inventory_change(
+    latest_payload: dict[str, Any],
+    previous_payload: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    if previous_payload is None:
+        return None
+    latest_bikes = latest_payload.get("num_bikes_available")
+    previous_bikes = previous_payload.get("num_bikes_available")
+    latest_docks = latest_payload.get("num_docks_available")
+    previous_docks = previous_payload.get("num_docks_available")
+    if not all(
+        type(value) is int
+        for value in (latest_bikes, previous_bikes, latest_docks, previous_docks)
+    ):
+        return None
+    bike_delta = latest_bikes - previous_bikes
+    dock_delta = latest_docks - previous_docks
+    if bike_delta == 0 and dock_delta == 0:
+        return None
+    return {
+        "bike_delta": bike_delta,
+        "dock_delta": dock_delta,
+        "basis": "observed change between two non-rejected status reports; trips or operator rebalancing are not inferred",
+    }
+
+
+def _age_seconds(reference: datetime | str | None, observed: datetime | str | None) -> int | None:
+    if reference is None or observed is None:
+        return None
+    if isinstance(reference, str):
+        reference = datetime.fromisoformat(reference)
+    if isinstance(observed, str):
+        observed = datetime.fromisoformat(observed)
+    if reference.tzinfo is None:
+        reference = reference.replace(tzinfo=timezone.utc)
+    if observed.tzinfo is None:
+        observed = observed.replace(tzinfo=timezone.utc)
+    return max(0, int((reference - observed).total_seconds()))
+
+
 class StationSnapshotService:
     """Return reference stations with their latest committed status reports."""
 
@@ -179,12 +227,26 @@ class StationSnapshotService:
             reference = json.loads(row.station_payload)
             station_id = row.reference_station_id
             status = None
+            inventory_change = None
             if row.seq is not None:
                 payload = json.loads(row.status_payload)
+                previous_payload = (
+                    json.loads(row.previous_status_payload)
+                    if row.previous_status_payload is not None
+                    else None
+                )
+                inventory_change = _inventory_change(payload, previous_payload)
+                report_age = _age_seconds(latest_event_at, row.status_ts_utc)
                 status = {
                     "seq": row.seq,
                     "reported_at": payload.get("ts"),
                     "event_time_utc": _iso_utc(row.status_ts_utc),
+                    "report_age_seconds": report_age,
+                    "stale": (
+                        report_age is not None
+                        and report_age >= STALE_STATUS_SECONDS
+                    ),
+                    "stale_policy_seconds": STALE_STATUS_SECONDS,
                     "validation_status": row.validation_status,
                     "num_bikes_available": payload.get("num_bikes_available"),
                     "num_ebikes_available": payload.get("num_ebikes_available"),
@@ -205,6 +267,19 @@ class StationSnapshotService:
                 "city": reference.get("city"),
                 "mappable": _valid_coordinates(reference),
                 "status": status,
+                "status_diagnostic": (
+                    {
+                        "state": "reported",
+                        "inventory_change": inventory_change,
+                    }
+                    if status is not None
+                    else {
+                        "state": "missing",
+                        "report_age_seconds": None,
+                        "inventory_change": None,
+                        "message": "No observed station_status report is available; inventory is unknown",
+                    }
+                ),
             })
 
         return {

@@ -16,7 +16,12 @@ from ml_processor.modeling import (
     predict_labels,
     train_model,
 )
-from processor.dataset import STAGE2_SEQUENCE_START
+from processor.dataset import (
+    STAGE1_DATASET_SHA256,
+    STAGE1_STATION_COUNT,
+    STAGE2_SEQUENCE_START,
+)
+from processor.stage1_import import stage1_import_status
 from processor.validation import parse_json_record, parse_source_timestamp
 
 
@@ -33,6 +38,17 @@ OCCUPANCY_SHIFT_LIMIT = 0.50
 
 def refresh_profiles(engine: Engine) -> dict[str, Any]:
     """Train once from Stage 1 and idempotently refresh available daily profiles."""
+    import_complete, import_reason = stage1_import_status(engine)
+    if not import_complete:
+        LOGGER.warning(
+            "Stage 1 import is not verified; model training and profile writes are gated: %s",
+            import_reason,
+        )
+        return {
+            "status": "waiting_for_stage1_import",
+            "reason": import_reason,
+        }
+
     events, stations = _load_inputs(engine)
     if not stations:
         raise RuntimeError("no station reference records are available")
@@ -57,6 +73,7 @@ def refresh_profiles(engine: Engine) -> dict[str, Any]:
     )
     if active_model is None:
         artifact, labels, evaluation = train_model(training_rows)
+        artifact["stage1_dataset_sha256"] = STAGE1_DATASET_SHA256
         model_id = hashlib.sha256(
             json.dumps(artifact, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()
@@ -108,8 +125,14 @@ def refresh_profiles(engine: Engine) -> dict[str, Any]:
         engine,
         active_model["model_id"],
         training_profiles,
-        replace_window=(STAGE2_START, STAGE2_END),
+        replace_window=(TRAIN_START, TRAIN_END),
         update_existing=False,
+    )
+    _save_profiles(
+        engine,
+        active_model["model_id"],
+        [],
+        replace_window=(STAGE2_START, STAGE2_END),
     )
     if online_profiles:
         _save_profiles(engine, active_model["model_id"], online_profiles)
@@ -176,7 +199,33 @@ def _load_active_model(engine: Engine) -> dict[str, Any] | None:
 
 
 def _model_format_is_current(model: dict[str, Any]) -> bool:
-    return model["artifact"].get("format_version") == MODEL_FORMAT_VERSION
+    return (
+        model["artifact"].get("format_version") == MODEL_FORMAT_VERSION
+        and model["artifact"].get("stage1_dataset_sha256") == STAGE1_DATASET_SHA256
+    )
+
+
+def model_ready(engine: Engine) -> bool:
+    """Return whether a complete Stage 1 baseline has an active model and profiles."""
+    if not stage1_import_status(engine)[0]:
+        return False
+    active_model = _load_active_model(engine)
+    if active_model is None or not _model_format_is_current(active_model):
+        return False
+    expected_profiles = (TRAIN_END - TRAIN_START).days * STAGE1_STATION_COUNT
+    with engine.connect() as connection:
+        profile_count = connection.execute(
+            text(
+                "SELECT COUNT(*) FROM ml_profiles WHERE model_id = :model_id "
+                "AND window_start >= :start AND window_start < :end"
+            ),
+            {
+                "model_id": active_model["model_id"],
+                "start": TRAIN_START,
+                "end": TRAIN_END,
+            },
+        ).scalar_one()
+    return profile_count == expected_profiles
 
 
 def _save_model(

@@ -149,8 +149,20 @@ class AnalyticsService:
         }
 
         ride_records: dict[str, dict[str, Any]] = {}
+        conflicting_rides: set[str] = set()
         duplicate_rides = 0
-        conflicting_rides = 0
+        for event, _validation_status in trips:
+            ride_id = event.get("ride_id")
+            if not isinstance(ride_id, str) or not ride_id:
+                continue
+            fingerprint = {key: value for key, value in event.items() if key != "seq"}
+            if ride_id not in ride_records:
+                ride_records[ride_id] = fingerprint
+            elif ride_records[ride_id] != fingerprint:
+                conflicting_rides.add(ride_id)
+
+        conflicting_rides_count = len(conflicting_rides)
+        ride_records = {}
         warning_trips = 0
         time_of_day: Counter[str] = Counter()
         total_duration = 0
@@ -162,15 +174,16 @@ class AnalyticsService:
 
         for event, validation_status in trips:
             ride_id = event.get("ride_id")
+            if not isinstance(ride_id, str) or not ride_id:
+                continue
+            if ride_id in conflicting_rides:
+                continue
             started_at = parse_source_timestamp(event["started_at"])
             if not start_time <= started_at < end_time:
                 continue
             fingerprint = {key: value for key, value in event.items() if key != "seq"}
             if ride_id in ride_records:
-                previous = ride_records[ride_id]
                 duplicate_rides += 1
-                if previous != fingerprint:
-                    conflicting_rides += 1
                 continue
             ride_records[ride_id] = fingerprint
 
@@ -287,7 +300,7 @@ class AnalyticsService:
                     if energy_applicable else 100.0
                 ),
                 "duplicate_ride_records": duplicate_rides,
-                "conflicting_ride_records": conflicting_rides,
+                "conflicting_ride_records": conflicting_rides_count,
                 "warning_trips": warning_trips,
             },
             "trends": trends,

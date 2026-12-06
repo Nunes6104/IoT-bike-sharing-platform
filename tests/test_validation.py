@@ -63,6 +63,15 @@ class ValidationTests(unittest.TestCase):
         self.assertIn(("warning", "start_lat"), {(i.severity, i.field) for i in issues})
         self.assertIn(("error", "start_lng"), {(i.severity, i.field) for i in issues})
 
+    def test_unusual_duration_boundaries_are_explicit_warnings(self):
+        for duration, should_warn in ((59, True), (60, False), (86400, False), (86401, True)):
+            with self.subTest(duration=duration):
+                event = trip()
+                event["duration_s"] = duration
+                issues = validate_event(event, {"HB603", "HB201"})
+                duration_issues = [issue for issue in issues if issue.field == "duration_s"]
+                self.assertEqual(bool(duration_issues), should_warn)
+
     def test_status_and_unknown_event_validation(self):
         event = {
             "type": "station_status", "ts": "2024-03-13T00:07:33-04:00", "seq": 1,

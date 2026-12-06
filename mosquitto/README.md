@@ -4,7 +4,7 @@ This folder configures Eclipse Mosquitto as the authenticated MQTT broker for th
 
 ## TLS and topics
 
-`config/mosquitto.conf` configures the listener on port **1883** with a CA certificate, server certificate, private key, password file, and ACL. Port 1883 is TLS in this project; there is no plaintext listener. Compose publishes the listener on the host address selected by `MQTT_BIND` (default `0.0.0.0`). QoS 1 queue limits are disabled so a temporarily slower persistent processor session does not drop queued events.
+`config/mosquitto.conf` configures the listener on port **1883** with a CA certificate, server certificate, private key, password file, and ACL. Port 1883 is TLS in this project; there is no plaintext listener. Compose publishes the listener on the host address selected by `MQTT_BIND` (default `127.0.0.1`, local-only). To enable remote clients, explicitly set `MQTT_BIND=0.0.0.0` in the root `.env` and restrict access with network firewall rules. Remote clients must still validate the broker certificate with the trusted CA, use valid credentials and topic ACL permissions, and connect using a hostname or IP present in the broker certificate SAN. QoS 1 queue limits are disabled so a temporarily slower persistent processor session does not drop queued events.
 
 Topics include the configured two-digit group:
 

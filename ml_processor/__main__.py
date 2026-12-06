@@ -8,9 +8,7 @@ import time
 from pathlib import Path
 from threading import Event
 
-from sqlalchemy import text
-
-from ml_processor.profiles import refresh_interval_seconds, refresh_profiles
+from ml_processor.profiles import model_ready, refresh_interval_seconds, refresh_profiles
 from processor.config import database_url_from_env
 from processor.db import apply_schema, create_secure_connection
 
@@ -35,8 +33,12 @@ def main() -> int:
     engine = _engine()
     try:
         if len(sys.argv) > 1 and sys.argv[1] == "healthcheck":
-            with engine.connect() as connection:
-                connection.execute(text("SELECT 1 FROM ml_models LIMIT 1"))
+            if not model_ready(engine):
+                LOGGER.info(
+                    "ML service is not ready: waiting for verified Stage 1 import "
+                    "and a complete active baseline model"
+                )
+                return 1
             return 0
 
         apply_schema(engine, ROOT / "database" / "schema.sql")

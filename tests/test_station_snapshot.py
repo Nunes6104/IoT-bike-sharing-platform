@@ -158,6 +158,22 @@ class StationSnapshotTests(unittest.TestCase):
         self.assertIsNone(unmappable["status"])
         self.assertTrue(unreported["mappable"])
         self.assertIsNone(unreported["status"])
+        self.assertEqual(unreported["status_diagnostic"]["state"], "missing")
+        self.assertIn("unknown", unreported["status_diagnostic"]["message"])
+
+    def test_stale_status_and_observed_inventory_change_are_diagnosed(self):
+        self.insert_status(10, "2024-03-20T08:00:00-04:00", 5)
+        self.insert_status(11, "2024-03-20T08:31:00-04:00", 2)
+        self.insert_status(53725, "2024-03-20T09:01:00-04:00", 1)
+        self.insert_trip_event(53726, "trip_started", "open", "2024-03-20T09:31:00-04:00")
+
+        snapshot = StationSnapshotService(self.engine).latest()
+        station = snapshot["stations"][0]
+        self.assertEqual(station["status"]["seq"], 53725)
+        self.assertEqual(station["status"]["num_bikes_available"], 1)
+        self.assertEqual(station["status"]["report_age_seconds"], 1800)
+        self.assertTrue(station["status"]["stale"])
+        self.assertEqual(station["status_diagnostic"]["inventory_change"]["bike_delta"], -1)
 
     def test_out_of_order_insert_does_not_replace_newer_timestamp(self):
         self.insert_status(20, "2024-03-20T10:00:00-04:00", 8)

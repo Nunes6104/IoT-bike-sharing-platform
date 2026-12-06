@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from unittest import mock
 from datetime import date
 
 from sqlalchemy import create_engine, text
@@ -12,9 +13,12 @@ from ml_processor.profiles import (
     _add_flags,
     _load_inputs,
     _model_format_is_current,
+    model_ready,
+    refresh_profiles,
     _save_model,
     _save_profiles,
 )
+from processor.dataset import STAGE1_DATASET_SHA256
 from ml_processor.features import FEATURE_NAMES
 
 
@@ -181,10 +185,202 @@ class OperationalFlagTests(unittest.TestCase):
 
 class ProfilePersistenceTests(unittest.TestCase):
     def test_outdated_model_format_is_not_reused(self):
-        self.assertFalse(_model_format_is_current({"artifact": {"format_version": 1}}))
-        self.assertTrue(_model_format_is_current({
-            "artifact": {"format_version": MODEL_FORMAT_VERSION}
+        self.assertFalse(_model_format_is_current({
+            "artifact": {
+                "format_version": MODEL_FORMAT_VERSION - 1,
+                "stage1_dataset_sha256": STAGE1_DATASET_SHA256,
+            }
         }))
+        self.assertTrue(_model_format_is_current({
+            "artifact": {
+                "format_version": MODEL_FORMAT_VERSION,
+                "stage1_dataset_sha256": STAGE1_DATASET_SHA256,
+            }
+        }))
+
+    def test_partial_stage1_import_does_not_train_or_write_profiles(self):
+        engine = create_engine("sqlite:///:memory:")
+        try:
+            with engine.begin() as connection:
+                connection.execute(text("""
+                    CREATE TABLE stage1_import_status (
+                        id INTEGER PRIMARY KEY, dataset_sha256 TEXT, stations_sha256 TEXT,
+                        expected_event_count INTEGER, expected_sequence_start INTEGER,
+                        expected_sequence_end INTEGER, status TEXT,
+                        verified_event_count INTEGER, verified_sequence_start INTEGER,
+                        verified_sequence_end INTEGER
+                    )
+                """))
+                connection.execute(text("""
+                    INSERT INTO stage1_import_status (id, status) VALUES (1, 'loading')
+                """))
+                connection.execute(text("""
+                    CREATE TABLE events (seq INTEGER PRIMARY KEY)
+                """))
+                connection.execute(text("""
+                    CREATE TABLE stations (station_id TEXT PRIMARY KEY)
+                """))
+                connection.execute(text("""
+                    CREATE TABLE ml_models (
+                        model_id TEXT PRIMARY KEY, training_start DATE, training_end DATE,
+                        algorithm TEXT, cluster_count INTEGER, feature_names TEXT,
+                        artifact TEXT, metrics TEXT, active INTEGER,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                """))
+                connection.execute(text("""
+                    CREATE TABLE ml_profiles (
+                        model_id TEXT, station_id TEXT, window_start DATE,
+                        window_end DATE, city TEXT, capacity INTEGER, cluster_id INTEGER,
+                        features TEXT, flags TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        PRIMARY KEY (model_id, station_id, window_start)
+                    )
+                """))
+
+            with mock.patch(
+                "ml_processor.profiles.train_model",
+                side_effect=AssertionError("training must remain gated"),
+            ):
+                result = refresh_profiles(engine)
+
+            self.assertEqual(result["status"], "waiting_for_stage1_import")
+            with engine.connect() as connection:
+                model_count = connection.execute(
+                    text("SELECT COUNT(*) FROM ml_models")
+                ).scalar_one()
+                profile_count = connection.execute(
+                    text("SELECT COUNT(*) FROM ml_profiles")
+                ).scalar_one()
+            self.assertEqual(model_count, 0)
+            self.assertEqual(profile_count, 0)
+            self.assertFalse(model_ready(engine))
+        finally:
+            engine.dispose()
+
+    def test_complete_stage1_training_tags_model_and_refresh_replaces_baseline_rows(self):
+        engine = create_engine("sqlite:///:memory:")
+        artifact = {
+            "format_version": MODEL_FORMAT_VERSION,
+            "algorithm": "kmeans",
+            "cluster_count": 2,
+            "feature_names": ["trips_per_capacity"],
+        }
+        training_row = {
+            "station_id": "JC115",
+            "window_start": "2024-03-13",
+            "window_end": "2024-03-14",
+            "city": "Jersey City",
+            "capacity": 20,
+            "features": {"trips_per_capacity": 0.1},
+        }
+        try:
+            with engine.begin() as connection:
+                connection.execute(text("""
+                    CREATE TABLE stage1_import_status (
+                        id INTEGER PRIMARY KEY, dataset_sha256 TEXT, stations_sha256 TEXT,
+                        expected_event_count INTEGER, expected_sequence_start INTEGER,
+                        expected_sequence_end INTEGER, status TEXT,
+                        verified_event_count INTEGER, verified_sequence_start INTEGER,
+                        verified_sequence_end INTEGER
+                    )
+                """))
+                connection.execute(text("""
+                    CREATE TABLE events (seq INTEGER PRIMARY KEY)
+                """))
+                connection.execute(text("""
+                    CREATE TABLE stations (station_id TEXT PRIMARY KEY)
+                """))
+                connection.execute(text("""
+                    CREATE TABLE ml_models (
+                        model_id TEXT PRIMARY KEY, training_start DATE, training_end DATE,
+                        algorithm TEXT, cluster_count INTEGER, feature_names TEXT,
+                        artifact TEXT, metrics TEXT, active INTEGER,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                """))
+                connection.execute(text("""
+                    CREATE TABLE ml_profiles (
+                        model_id TEXT, station_id TEXT, window_start DATE,
+                        window_end DATE, city TEXT, capacity INTEGER, cluster_id INTEGER,
+                        features TEXT, flags TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        PRIMARY KEY (model_id, station_id, window_start)
+                    )
+                """))
+
+            with mock.patch(
+                "ml_processor.profiles.stage1_import_status", return_value=(True, "verified")
+            ), mock.patch(
+                "ml_processor.profiles._load_inputs", return_value=([], [_station("JC115")])
+            ), mock.patch(
+                "ml_processor.profiles.build_station_day_features",
+                return_value=([training_row], {}),
+            ), mock.patch(
+                "ml_processor.profiles._add_flags", side_effect=lambda rows: rows
+            ), mock.patch(
+                "ml_processor.profiles.train_model",
+                return_value=(
+                    artifact,
+                    [1],
+                    {"profile_count": 1, "selected": {"silhouette": 0.2}},
+                ),
+            ) as train:
+                first_result = refresh_profiles(engine)
+
+            self.assertEqual(first_result["training_rows"], 1)
+            train.assert_called_once()
+            with engine.connect() as connection:
+                model = connection.execute(
+                    text("SELECT model_id, artifact FROM ml_models WHERE active = 1")
+                ).first()
+                saved_profile = connection.execute(
+                    text(
+                        "SELECT cluster_id FROM ml_profiles "
+                        "WHERE model_id = :model_id AND window_start = '2024-03-13'"
+                    ),
+                    {"model_id": model.model_id},
+                ).scalar_one()
+            self.assertEqual(
+                json.loads(model.artifact)["stage1_dataset_sha256"],
+                STAGE1_DATASET_SHA256,
+            )
+            self.assertEqual(saved_profile, 1)
+
+            with engine.begin() as connection:
+                connection.execute(
+                    text(
+                        "UPDATE ml_profiles SET cluster_id = 0 "
+                        "WHERE model_id = :model_id AND window_start = '2024-03-13'"
+                    ),
+                    {"model_id": model.model_id},
+                )
+            with mock.patch(
+                "ml_processor.profiles.stage1_import_status", return_value=(True, "verified")
+            ), mock.patch(
+                "ml_processor.profiles._load_inputs", return_value=([], [_station("JC115")])
+            ), mock.patch(
+                "ml_processor.profiles.build_station_day_features",
+                return_value=([training_row], {}),
+            ), mock.patch(
+                "ml_processor.profiles._add_flags", side_effect=lambda rows: rows
+            ), mock.patch(
+                "ml_processor.profiles.predict_labels", return_value=[2]
+            ):
+                second_result = refresh_profiles(engine)
+
+            self.assertEqual(second_result["model_id"], model.model_id)
+            with engine.connect() as connection:
+                refreshed_cluster = connection.execute(
+                    text(
+                        "SELECT cluster_id FROM ml_profiles "
+                        "WHERE model_id = :model_id AND window_start = '2024-03-13'"
+                    ),
+                    {"model_id": model.model_id},
+                ).scalar_one()
+            self.assertEqual(refreshed_cluster, 2)
+        finally:
+            engine.dispose()
 
     def test_model_and_station_day_upserts_are_idempotent(self):
         engine = create_engine("sqlite:///:memory:")
