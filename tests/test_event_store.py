@@ -39,6 +39,15 @@ class EventStoreTests(unittest.TestCase):
                 )
             """))
             connection.execute(text("""
+                CREATE TABLE replay_sessions (session_id TEXT PRIMARY KEY)
+            """))
+            connection.execute(text("""
+                CREATE TABLE replay_session_events (
+                    session_id TEXT NOT NULL, seq INTEGER NOT NULL,
+                    PRIMARY KEY (session_id, seq)
+                )
+            """))
+            connection.execute(text("""
                 CREATE TABLE event_conflicts (
                     seq INTEGER NOT NULL,
                     old_hash TEXT,
@@ -98,6 +107,28 @@ class EventStoreTests(unittest.TestCase):
                 connection.execute(text("SELECT COUNT(*) FROM online_events")).scalar_one(),
                 1,
             )
+
+    def test_sessions_track_existing_events_without_duplicating_or_accepting_conflicts(self):
+        first = "11111111-1111-4111-8111-111111111111"
+        second = "22222222-2222-4222-8222-222222222222"
+        payload = json.dumps(self.event()).encode()
+        self.assertEqual(self.store.ingest(payload, source="mqtt"), "stored")
+        for session in (first, first, second):
+            self.assertEqual(
+                self.store.ingest_session(payload, session_id=session, topic="test"),
+                "duplicate",
+            )
+        changed = json.dumps(self.event(station_id="JC116")).encode()
+        self.assertEqual(
+            self.store.ingest_session(changed, session_id=second, topic="test"),
+            "conflict",
+        )
+        with self.engine.connect() as connection:
+            self.assertEqual(connection.execute(text("SELECT COUNT(*) FROM online_events")).scalar_one(), 1)
+            memberships = connection.execute(
+                text("SELECT session_id, seq FROM replay_session_events ORDER BY session_id")
+            ).all()
+        self.assertEqual(memberships, [(first, STAGE2_SEQUENCE_START), (second, STAGE2_SEQUENCE_START)])
 
     def test_mysql_duplicate_detection_does_not_depend_on_rowcount(self):
         payload = json.dumps(self.event(), separators=(",", ":"))

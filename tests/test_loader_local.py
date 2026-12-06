@@ -28,6 +28,16 @@ class DatasetLoaderTests(unittest.TestCase):
                 )
             """))
             conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS stage1_import_status (
+                    id INTEGER PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    verified_event_count INTEGER,
+                    verified_sequence_start INTEGER,
+                    verified_sequence_end INTEGER,
+                    completed_at TIMESTAMP
+                )
+            """))
+            conn.execute(text("""
                 CREATE TABLE IF NOT EXISTS events (
                     seq INTEGER PRIMARY KEY,
                     type TEXT NOT NULL,

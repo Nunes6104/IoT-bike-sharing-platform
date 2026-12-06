@@ -5,14 +5,20 @@
   const translations = {
     en: {
       eyebrow: "Jersey City & Hoboken", title: "Bike-sharing operations", languageLabel: "Language",
+      replaySessionLabel: "Replay session", allSessions: "All stored online events",
       navAria: "Dashboard pages", summaryAria: "Period summary", stationMapAria: "Map of bike stations",
       profileSummaryAria: "Profile model summary", activeTripsSummaryAria: "Active trip summary",
       analyticsNav: "Analytics", mapNav: "Station map", profilesNav: "Station profiles", loading: "Loading dashboard data…",
       analyticsHeading: "Historical analytics",
       timezoneNote: "Stage 1 is a fixed offline baseline; Stage 2 metrics include MQTT events received so far and refresh as they arrive. Trip start times and bucket labels use source UTC−04:00; the end time is exclusive.",
+      streamHeading: "Historical replay progress",
+      streamNote: "Totals cover all dates, not the selected period. Stage 2 reflects the selected session or all stored online events. Counts include unique committed events, not duplicate deliveries, and do not prove the publisher is running. MQTT events replay March 2024, not current bike positions.",
+      offlineEvents: "Stage 1 offline events stored", onlineEvents: "Stage 2 MQTT events stored",
+      latestOnlineSequence: "Highest Stage 2 sequence", latestOnlineTime: "Time of that event (UTC−04:00)",
+      noOnlineEvent: "None received",
       fromLabel: "From (UTC−04:00)", untilLabel: "Until, exclusive (UTC−04:00)",
       bucketLabel: "Trend interval", hourly: "Hourly", daily: "Daily", weekly: "Weekly (Monday start)",
-      dateFormatHelp: "Select dates in 2024 and times in UTC−04:00. The end must be after the start; it is adjusted if the start moves past it.",
+      dateFormatHelp: "Select dates in March 2024. Offline: 13–19 March; online replay: 20–22 March. For a full dataset period, use midnight after its last day as the exclusive end. Dates and times use UTC−04:00.",
       emptyAnalytics: "No completed trips match this period.", completedTrips: "Completed trips",
       totalDurationHours: "Total duration (hours)", averageDurationMinutes: "Average duration (minutes)",
       estimatedFare: "Estimated fare (USD)", knownEnergy: "Known e-bike energy (kWh)",
@@ -34,9 +40,24 @@
       casualArrivalsColumn: "Casual arrivals", updatesColumn: "Status updates",
       emptyColumn: "Empty updates", emptyShareColumn: "Empty update share (%)",
       fullColumn: "Full updates", fullShareColumn: "Full update share (%)", mapHeading: "Station availability map",
-      mapScope: "Latest reports combine the fixed Stage 1 baseline with Stage 2 events received through MQTT, independent of analytics filters. The snapshot refreshes automatically; source times are historical replay times, not live bike positions.",
+      mapScope: "Latest reports combine the fixed Stage 1 baseline with Stage 2 events from the selected session, or all stored online events, independent of analytics dates. Source times are historical replay times, not live bike positions.",
+      stationDiagnosticsHeading: "Station freshness and inventory diagnostics",
+      stationDiagnosticsNote: "A report is stale when it is at least 30 minutes behind the newest committed event. These are historical/replay observations, not live inventory; missing values remain unknown.",
+      stationDiagnosticsSummaryAria: "Station freshness and inventory summary",
+      stationDiagnosticsCaption: "Reported counts may not reflect current physical inventory. Available e-bikes are included in available bikes; disabled bikes and docks are counted separately.",
+      stationReports: "Stations with reports", stationStaleReports: "Stale reports",
+      stationUnavailableReports: "Stations without reports", stationInventoryMismatches: "Inventory/capacity mismatches",
+      freshnessColumn: "Freshness", reportAgeColumn: "Age vs latest event (seconds)",
+      inventoryCheckColumn: "Inventory check", freshWithinPolicy: "Within {minutes}-minute stream policy",
+      freshStale: "Stale (at least {minutes} minutes behind)", freshUnavailable: "Unavailable (no report)",
+      freshAgeUnknown: "Report age unknown", freshPolicyUnknown: "Freshness policy unavailable",
+      inventoryMatches: "Reported total matches capacity",
+      inventoryDiffers: "Reported total {total} differs from capacity {capacity}",
+      inventoryUnknown: "Cannot compare: inventory or capacity unavailable",
       activeTripsHeading: "Active trips in the Stage 2 stream",
       activeTripsNote: "Open trips reflect Stage 2 MQTT events received so far. A trip is open when its latest event is a start without a matching end. Times are historical replay times, not present-day riders; incomplete source records can remain open.",
+      activeTripsPublisherSource: "Publisher snapshot through sequence {seq}, historical time {time}. Publisher state may differ from accepted events; snapshots are sent approximately every 2 seconds during replay.",
+      activeTripsEventSource: "Calculated from stored events; no publisher snapshot is selected or available.",
       activeTripsEmpty: "No unmatched Stage 2 trip starts.",
       activeTripsCaption: "Open Stage 2 trips, ordered by most recently received start.",
       activeTripsCount: "Open trips", tripIdColumn: "Trip ID", tripStartedColumn: "Started (UTC−04:00)",
@@ -45,10 +66,14 @@
       tileError: "Map tiles are unavailable. Station data and the station list remain available.",
       stationListHeading: "Stations", footerTimezone: "All displayed times use the source UTC−04:00 offset.",
       profilesHeading: "Station profiles and cluster evolution",
-      profilesNote: "The Stage 1 model and baseline stay fixed; Stage 2 profiles use MQTT events received so far and refresh periodically. Daily profiles use source-local dates (UTC−04:00); missing status observations are not imputed.",
+      profilesNote: "Profiles are global and do not follow the selected replay session. The Stage 1 model and baseline stay fixed; Stage 2 profiles use all stored MQTT events and refresh periodically. Daily profiles use source-local dates (UTC−04:00); missing status observations are not imputed.",
       profileFromLabel: "From (local date)", profileUntilLabel: "Until, exclusive (local date)",
       profileDateHelp: "Choose a 1–31 day range in the supplied dataset period. The end date is exclusive.",
       profilesEmpty: "No model or station profiles are available for this range.",
+      clusterSummaryHeading: "Cluster summary for the latest selected day",
+      clusterSummaryNote: "Values are unweighted station averages for the latest day with profiles in the selected range. Missing values are excluded; empty/full percentages are shares of observed reports, not time.",
+      clusterSummaryDate: "Profile date: {date} (UTC−04:00).",
+      stationCountColumn: "Stations", netFlowColumn: "Net arrivals/day", casualShareColumn: "Casual share",
       clusterEvolutionHeading: "Station count by cluster and day",
       profileTableCaption: "Each row is a versioned station/day assignment with measured feature values.",
       dateColumn: "Local date", cityColumn: "City", clusterColumn: "Cluster",
@@ -84,7 +109,7 @@
       updatedWithTiming: "Updated {time}. Request: {requestMs} ms; render: {renderMs} ms.",
       updating: "Updating… Last successful data: {time}.", errorLoading: "Could not load data: {message}",
       authError: "Authentication failed. Sign in again to view dashboard data.",
-      invalidFilter: "Choose dates in 2024; the start must precede the end and the range must not exceed 31 days.",
+      invalidFilter: "Choose dates within the permitted bounds; the start must precede the end and the range must not exceed 31 days.",
       requestError: "The service rejected the request: {message}",
       serviceError: "The service is temporarily unavailable. Retrying in {seconds} seconds.",
       networkError: "Network request failed. Retrying in {seconds} seconds.",
@@ -99,14 +124,20 @@
     },
     "pt-PT": {
       eyebrow: "Jersey City e Hoboken", title: "Operações de bicicletas partilhadas", languageLabel: "Idioma",
+      replaySessionLabel: "Sessão de reprodução", allSessions: "Todos os eventos online guardados",
       navAria: "Páginas do painel", summaryAria: "Resumo do período", stationMapAria: "Mapa das estações de bicicletas",
       profileSummaryAria: "Resumo do modelo de perfis",
       analyticsNav: "Análise", mapNav: "Mapa das estações", profilesNav: "Perfis das estações", loading: "A carregar dados do painel…",
       analyticsHeading: "Análise histórica",
       timezoneNote: "A Fase 1 é uma base offline fixa; as métricas da Fase 2 incluem os eventos MQTT recebidos até ao momento e atualizam à medida que chegam. As horas usam o fuso de origem UTC−04:00; a hora final é exclusiva.",
+      streamHeading: "Progresso da reprodução histórica",
+      streamNote: "Os totais abrangem todas as datas, não apenas o período selecionado. A Fase 2 reflete a sessão selecionada ou todos os eventos online guardados. Contam eventos únicos confirmados, não entregas duplicadas; não confirmam que o publisher está em execução. Os eventos MQTT reproduzem março de 2024, não posições atuais das bicicletas.",
+      offlineEvents: "Eventos offline da Fase 1 guardados", onlineEvents: "Eventos MQTT da Fase 2 guardados",
+      latestOnlineSequence: "Maior sequência da Fase 2", latestOnlineTime: "Hora desse evento (UTC−04:00)",
+      noOnlineEvent: "Nenhum recebido",
       fromLabel: "De (UTC−04:00)", untilLabel: "Até, exclusivo (UTC−04:00)",
       bucketLabel: "Intervalo da tendência", hourly: "Por hora", daily: "Por dia", weekly: "Por semana (início à segunda-feira)",
-      dateFormatHelp: "Selecione datas em 2024 e horas em UTC−04:00. O fim deve ser posterior ao início; é ajustado se o início o ultrapassar.",
+      dateFormatHelp: "Selecione datas em março de 2024. Offline: 13–19 de março; reprodução online: 20–22 de março. Para incluir um período completo do dataset, use a meia-noite após o último dia como fim exclusivo. Datas e horas em UTC−04:00.",
       emptyAnalytics: "Não existem viagens concluídas neste período.", completedTrips: "Viagens concluídas",
       totalDurationHours: "Duração total (horas)", averageDurationMinutes: "Duração média (minutos)",
       estimatedFare: "Tarifa estimada (USD)", knownEnergy: "Energia conhecida de bicicletas elétricas (kWh)",
@@ -129,9 +160,24 @@
       emptyColumn: "Atualizações vazias", emptyShareColumn: "Proporção de atualizações vazias (%)",
       fullColumn: "Atualizações cheias", fullShareColumn: "Proporção de atualizações cheias (%)",
       mapHeading: "Mapa de disponibilidade das estações",
-      mapScope: "Os relatórios mais recentes combinam a base fixa da Fase 1 com eventos da Fase 2 recebidos por MQTT, independentemente dos filtros de análise. A consulta atualiza automaticamente; as horas são da reprodução histórica, não posições atuais das bicicletas.",
+      mapScope: "Os relatórios mais recentes combinam a base fixa da Fase 1 com os eventos da sessão selecionada da Fase 2, ou todos os eventos online guardados, independentemente das datas de análise. As horas são da reprodução histórica, não posições atuais das bicicletas.",
+      stationDiagnosticsHeading: "Diagnóstico da atualidade e inventário das estações",
+      stationDiagnosticsNote: "Um relatório é considerado desatualizado quando tem pelo menos 30 minutos de atraso face ao evento confirmado mais recente. São observações históricas/reproduzidas, não inventário em tempo real; valores em falta permanecem desconhecidos.",
+      stationDiagnosticsSummaryAria: "Resumo da atualidade e inventário das estações",
+      stationDiagnosticsCaption: "As contagens reportadas podem não refletir o inventário físico atual. As bicicletas elétricas disponíveis estão incluídas nas bicicletas disponíveis; bicicletas e docas indisponíveis são contadas separadamente.",
+      stationReports: "Estações com relatórios", stationStaleReports: "Relatórios desatualizados",
+      stationUnavailableReports: "Estações sem relatório", stationInventoryMismatches: "Diferenças entre inventário e capacidade",
+      freshnessColumn: "Atualidade", reportAgeColumn: "Idade face ao evento mais recente (segundos)",
+      inventoryCheckColumn: "Verificação do inventário", freshWithinPolicy: "Dentro da política de {minutes} minutos",
+      freshStale: "Desatualizado (pelo menos {minutes} minutos de atraso)", freshUnavailable: "Indisponível (sem relatório)",
+      freshAgeUnknown: "Idade do relatório desconhecida", freshPolicyUnknown: "Política de atualidade indisponível",
+      inventoryMatches: "Total reportado corresponde à capacidade",
+      inventoryDiffers: "Total reportado {total} difere da capacidade {capacity}",
+      inventoryUnknown: "Não é possível comparar: inventário ou capacidade indisponível",
       activeTripsHeading: "Viagens ativas na sequência da Fase 2",
       activeTripsNote: "As viagens abertas refletem os eventos MQTT da Fase 2 recebidos até ao momento. Uma viagem está aberta quando o último evento é uma partida sem chegada correspondente. As horas são da reprodução histórica, não indicam ciclistas atuais; registos incompletos podem permanecer abertos.",
+      activeTripsPublisherSource: "Lista do publisher até à sequência {seq}, hora histórica {time}. O estado do publisher pode diferir dos eventos aceites; as listas são enviadas aproximadamente a cada 2 segundos durante o replay.",
+      activeTripsEventSource: "Calculado a partir dos eventos guardados; nenhuma lista do publisher está selecionada ou disponível.",
       activeTripsEmpty: "Não existem partidas da Fase 2 sem chegada correspondente.",
       activeTripsCaption: "Viagens abertas da Fase 2, ordenadas pela partida recebida mais recentemente.",
       activeTripsCount: "Viagens abertas", tripIdColumn: "ID da viagem", tripStartedColumn: "Partida (UTC−04:00)",
@@ -140,10 +186,14 @@
       tileError: "Os mosaicos do mapa estão indisponíveis. Os dados e a lista de estações continuam disponíveis.",
       stationListHeading: "Estações", footerTimezone: "Todas as horas apresentadas usam o desvio de origem UTC−04:00.",
       profilesHeading: "Perfis das estações e evolução dos grupos",
-      profilesNote: "O modelo e a base da Fase 1 permanecem fixos; os perfis da Fase 2 usam os eventos MQTT recebidos até ao momento e atualizam periodicamente. Os perfis diários usam datas locais de origem (UTC−04:00); observações em falta não são imputadas.",
+      profilesNote: "Os perfis são globais e não seguem a sessão de reprodução selecionada. O modelo e a base da Fase 1 permanecem fixos; os perfis da Fase 2 usam todos os eventos MQTT guardados e atualizam periodicamente. Os perfis diários usam datas locais de origem (UTC−04:00); observações em falta não são imputadas.",
       profileFromLabel: "De (data local)", profileUntilLabel: "Até, exclusivo (data local)",
       profileDateHelp: "Selecione um intervalo de 1–31 dias no período do conjunto de dados fornecido. A data final é exclusiva.",
       profilesEmpty: "Não existem modelos ou perfis de estação neste intervalo.",
+      clusterSummaryHeading: "Resumo dos grupos no dia mais recente selecionado",
+      clusterSummaryNote: "Os valores são médias simples por estação no dia mais recente com perfis no intervalo selecionado. Valores desconhecidos são excluídos; as percentagens de vazio/cheio representam observações, não tempo.",
+      clusterSummaryDate: "Data dos perfis: {date} (UTC−04:00).",
+      stationCountColumn: "Estações", netFlowColumn: "Chegadas líquidas/dia", casualShareColumn: "Proporção de ocasionais",
       clusterEvolutionHeading: "Número de estações por grupo e dia",
       profileTableCaption: "Cada linha é uma atribuição versionada por estação/dia com valores de funcionalidades medidas.",
       dateColumn: "Data local", cityColumn: "Cidade", clusterColumn: "Grupo",
@@ -179,7 +229,7 @@
       updatedWithTiming: "Atualizado às {time}. Pedido: {requestMs} ms; apresentação: {renderMs} ms.",
       updating: "A atualizar… Últimos dados obtidos às {time}.", errorLoading: "Não foi possível carregar os dados: {message}",
       authError: "Falha de autenticação. Inicie sessão novamente para consultar o painel.",
-      invalidFilter: "Selecione datas em 2024; o início deve anteceder o fim e o intervalo não pode exceder 31 dias.",
+      invalidFilter: "Selecione datas dentro dos limites permitidos; o início deve anteceder o fim e o intervalo não pode exceder 31 dias.",
       requestError: "O serviço rejeitou o pedido: {message}",
       serviceError: "O serviço está temporariamente indisponível. Nova tentativa em {seconds} segundos.",
       networkError: "Falha de rede. Nova tentativa em {seconds} segundos.",
@@ -200,6 +250,7 @@
     page: location.pathname.endsWith("/map") ? "map"
       : location.pathname.endsWith("/profiles") ? "profiles" : "analytics",
     analytics: null, snapshot: null, profiles: null,
+    replaySession: "", replaySessions: [], pendingSession: false,
     lastAnalyticsAt: null, lastSnapshotAt: null, lastProfilesAt: null,
     timer: null, filterTimer: null, request: null, generation: 0, retries: 0,
     connectionMessage: null, errorMessage: null, errorRetained: false,
@@ -234,6 +285,7 @@
       element.setAttribute("aria-label", t(element.getAttribute("data-i18n-aria")));
     });
     $("language").setAttribute("aria-label", t("languageLabel"));
+    renderSessionOptions();
     document.querySelectorAll("nav a").forEach(function (link) {
       link.setAttribute("aria-current", link.dataset.route === state.page ? "page" : "false");
     });
@@ -260,6 +312,21 @@
     }
   }
 
+  function renderSessionOptions() {
+    const select = $("replay-session");
+    const all = document.createElement("option");
+    all.value = "";
+    all.textContent = t("allSessions");
+    select.replaceChildren(all);
+    state.replaySessions.forEach(function (session) {
+      const option = document.createElement("option");
+      option.value = session;
+      option.textContent = session;
+      select.appendChild(option);
+    });
+    select.value = state.replaySession;
+  }
+
   function setPage(page, updateHistory) {
     const routes = { analytics: "/bike-sharing", map: "/bike-sharing/map", profiles: "/bike-sharing/profiles" };
     if (updateHistory) history.pushState({}, "", routes[page]);
@@ -268,8 +335,8 @@
     state.generation += 1;
     clearTimeout(state.timer);
     if (state.request) state.request.abort();
-    $("analytics-page").hidden = page !== "analytics";
-    $("map-page").hidden = page !== "map";
+    $("analytics-page").hidden = page !== "analytics" || state.pendingSession;
+    $("map-page").hidden = page !== "map" || state.pendingSession;
     $("profiles-page").hidden = page !== "profiles";
     applyLanguage();
     if (page === "map" && state.map) setTimeout(function () { state.map.invalidateSize(); }, 0);
@@ -396,6 +463,15 @@
     const data = state.analytics;
     if (!data) return;
     const summary = data.summary;
+    const streams = data.streams;
+    $("stream-progress").replaceChildren(
+      createCard(t("offlineEvents"), formatNumber(streams.offline_events)),
+      createCard(t("onlineEvents"), formatNumber(streams.online_events)),
+      createCard(t("latestOnlineSequence"), streams.latest_online_seq === null
+        ? t("noOnlineEvent") : formatNumber(streams.latest_online_seq)),
+      createCard(t("latestOnlineTime"), streams.latest_online_timestamp === null
+        ? t("noOnlineEvent") : Core.formatTimestamp(streams.latest_online_timestamp))
+    );
     $("summary").replaceChildren(
       createCard(t("completedTrips"), formatNumber(summary.completed_trips)),
       createCard(t("totalDurationHours"), formatNumber(summary.duration_seconds_total / 3600, 2)),
@@ -503,6 +579,29 @@
       );
     }
 
+    const clusterSummary = Core.latestClusterSummary(data.profiles);
+    $("cluster-summary-date").textContent = clusterSummary.date
+      ? t("clusterSummaryDate", { date: clusterSummary.date }) : "";
+    const clusterSummaryTable = $("cluster-summary");
+    clusterSummaryTable.replaceChildren();
+    function summaryValue(value, multiplier, suffix) {
+      return value === null ? t("unknown") : formatNumber(value * multiplier, 1) + suffix;
+    }
+    clusterSummary.clusters.forEach(function (cluster) {
+      const values = cluster.averages;
+      addCells(clusterSummaryTable, [
+        t("clusterLabel", { id: cluster.cluster_id }), cluster.stations,
+        summaryValue(values.trips_per_capacity, 1, ""),
+        summaryValue(values.net_arrivals, 1, ""),
+        summaryValue(values.mean_duration_seconds, 1 / 60, ""),
+        summaryValue(values.casual_share, 100, "%"),
+        summaryValue(values.electric_share, 100, "%"),
+        summaryValue(values.mean_occupancy, 100, "%"),
+        summaryValue(values.empty_report_share, 100, "%"),
+        summaryValue(values.full_report_share, 100, "%")
+      ]);
+    });
+
     const dates = Array.from(new Set(data.evolution.map(function (row) {
       return row.window_start;
     }))).sort();
@@ -594,6 +693,7 @@
   function paramsForAnalytics() {
     const filters = parseFilters();
     const params = new URLSearchParams({ start: filters.start, end: filters.end, bucket: filters.bucket });
+    if (state.replaySession) params.set("session", state.replaySession);
     return "/api/analytics?" + params.toString();
   }
 
@@ -643,9 +743,15 @@
         && Array.isArray(payload.trends)
         && Array.isArray(payload.time_of_day)
         && Array.isArray(payload.station_utilization)
+        && Array.isArray(payload.replay_sessions)
+        && payload.streams && Number.isInteger(payload.streams.offline_events)
+        && Number.isInteger(payload.streams.online_events)
+        && (payload.streams.latest_online_seq === null || Number.isInteger(payload.streams.latest_online_seq))
+        && (payload.streams.latest_online_timestamp === null || typeof payload.streams.latest_online_timestamp === "string")
         && payload.summary && typeof payload.summary === "object";
       const validSnapshot = payload && typeof payload === "object"
         && Array.isArray(payload.stations) && Array.isArray(payload.active_trips)
+        && Array.isArray(payload.replay_sessions)
         && typeof payload.fetched_at === "string";
       const validProfiles = payload && typeof payload === "object"
         && (payload.model === null || typeof payload.model === "object")
@@ -653,7 +759,7 @@
         && Array.isArray(payload.evolution)
         && Array.isArray(payload.flags);
       if ((url.indexOf("/api/analytics?") === 0 && !validAnalytics)
-        || (url === "/api/stations/latest" && !validSnapshot)
+        || (url.indexOf("/api/stations/latest") === 0 && !validSnapshot)
         || (url.indexOf("/api/ml/profiles?") === 0 && !validProfiles)) {
         const error = new Error("The service returned an unexpected response shape.");
         error.status = 502;
@@ -749,7 +855,8 @@
     let url;
     try {
       url = state.page === "analytics" ? paramsForAnalytics()
-        : state.page === "map" ? "/api/stations/latest" : paramsForProfiles();
+        : state.page === "map" ? "/api/stations/latest" + (state.replaySession
+          ? "?" + new URLSearchParams({ session: state.replaySession }).toString() : "") : paramsForProfiles();
     } catch (_) {
       $("loading").hidden = true;
       state.errorMessage = { key: "invalidFilter" };
@@ -765,6 +872,12 @@
       if (!result || generation !== state.generation) return;
       const fetchedAt = new Date().toISOString();
       const renderStartedAt = performance.now();
+      if (state.page !== "profiles") {
+        state.replaySessions = result.data.replay_sessions;
+        renderSessionOptions();
+        state.pendingSession = false;
+        $(state.page === "analytics" ? "analytics-page" : "map-page").hidden = false;
+      }
       if (state.page === "analytics") {
         state.analytics = result.data;
         state.lastAnalyticsAt = fetchedAt;
@@ -818,6 +931,79 @@
 
   function statusLabel(station) {
     return t(statusKind(station));
+  }
+
+  function stationFreshness(station) {
+    const status = station.status;
+    if (!status) return { state: "unavailable", label: t("freshUnavailable"), age: null };
+    const age = Number.isInteger(status.report_age_seconds) ? status.report_age_seconds : null;
+    if (status.stale === true) {
+      return {
+        state: "stale",
+        label: t("freshStale", {
+          minutes: age === null ? "?" : Math.floor(age / 60)
+        }),
+        age: age
+      };
+    }
+    if (age === null) return { state: "unknown", label: t("freshAgeUnknown"), age: null };
+    if (!Number.isInteger(status.stale_policy_seconds) || status.stale_policy_seconds <= 0) {
+      return { state: "unknown", label: t("freshPolicyUnknown"), age: age };
+    }
+    return {
+      state: "fresh",
+      label: t("freshWithinPolicy", {
+        minutes: Math.ceil(status.stale_policy_seconds / 60)
+      }),
+      age: age
+    };
+  }
+
+  function inventoryCheckLabel(station, check) {
+    if (check.state === "matches") return t("inventoryMatches");
+    if (check.state === "differs") {
+      return t("inventoryDiffers", {
+        total: check.inventoryTotal,
+        capacity: station.capacity
+      });
+    }
+    return t("inventoryUnknown");
+  }
+
+  function renderStationDiagnostics(stations) {
+    const checks = stations.map(function (station) {
+      return { station: station, freshness: stationFreshness(station), inventory: Core.inventoryCheck(station) };
+    });
+    const staleCount = checks.filter(function (item) { return item.freshness.state === "stale"; }).length;
+    const unavailableCount = checks.filter(function (item) { return item.freshness.state === "unavailable"; }).length;
+    const mismatchCount = checks.filter(function (item) { return item.inventory.state === "differs"; }).length;
+    $("station-diagnostics-summary").replaceChildren(
+      createCard(t("stationReports"), String(stations.length - unavailableCount)),
+      createCard(t("stationStaleReports"), String(staleCount)),
+      createCard(t("stationUnavailableReports"), String(unavailableCount)),
+      createCard(t("stationInventoryMismatches"), String(mismatchCount))
+    );
+    const body = $("station-diagnostics");
+    body.replaceChildren();
+    checks.forEach(function (item) {
+      const station = item.station;
+      const status = station.status;
+      addCells(body, [
+        station.name + " (" + station.station_id + ")",
+        item.freshness.label,
+        item.freshness.age,
+        status ? status.num_bikes_available : null,
+        status ? status.num_bikes_disabled : null,
+        status ? status.num_docks_available : null,
+        status ? status.num_docks_disabled : null,
+        station.capacity,
+        inventoryCheckLabel(station, item.inventory)
+      ]);
+      const row = body.lastElementChild;
+      if (item.freshness.state === "stale") row.classList.add("diagnostic-stale");
+      if (item.freshness.state === "unavailable") row.classList.add("diagnostic-unavailable");
+      if (item.inventory.state === "differs") row.classList.add("diagnostic-inconsistent");
+    });
   }
 
   function ensureMap() {
@@ -897,6 +1083,11 @@
     const snapshot = state.snapshot;
     if (!snapshot) return;
     const activeTrips = snapshot.active_trips;
+    const publisherTrips = snapshot.publisher_trip_snapshot;
+    $("active-trips-source").textContent = publisherTrips
+      ? t("activeTripsPublisherSource", { seq: publisherTrips.through_seq,
+        time: Core.formatTimestamp(publisherTrips.source_timestamp) })
+      : t("activeTripsEventSource");
     const activeTripsBody = $("active-trips");
     activeTripsBody.replaceChildren();
     $("active-trips-summary").replaceChildren(
@@ -922,6 +1113,7 @@
         warnings
       ]);
     });
+    renderStationDiagnostics(snapshot.stations);
     ensureMap();
     const list = $("station-list");
     list.replaceChildren();
@@ -1009,6 +1201,19 @@
     state.lang = event.target.value === "pt-PT" ? "pt-PT" : "en";
     saveLanguage();
     applyLanguage();
+  });
+  $("replay-session").addEventListener("change", function (event) {
+    state.replaySession = event.target.value;
+    state.pendingSession = true;
+    state.analytics = null;
+    state.snapshot = null;
+    state.generation += 1;
+    clearTimeout(state.timer);
+    clearTimeout(state.filterTimer);
+    if (state.request) state.request.abort();
+    $("analytics-page").hidden = true;
+    $("map-page").hidden = true;
+    pollNow();
   });
   function filtersChanged(event) {
     syncEndControls(event.target.id === "start");

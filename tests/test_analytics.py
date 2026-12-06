@@ -35,6 +35,13 @@ class AnalyticsTests(unittest.TestCase):
                     validation_status TEXT NOT NULL
                 )
             """))
+            connection.execute(text("CREATE TABLE replay_sessions (session_id TEXT PRIMARY KEY)"))
+            connection.execute(text("""
+                CREATE TABLE replay_session_events (
+                    session_id TEXT NOT NULL, seq INTEGER NOT NULL,
+                    PRIMARY KEY (session_id, seq)
+                )
+            """))
             station = {
                 "station_id": "JC115", "name": "Test Station", "capacity": 20,
                 "station_uuid": "test", "lat": 40.7, "lon": -74.0, "city": "Jersey City",
@@ -151,16 +158,67 @@ class AnalyticsTests(unittest.TestCase):
         )
 
         self.assertEqual(result["summary"]["completed_trips"], 3)
+        self.assertEqual(result["streams"]["offline_events"], 4)
+        self.assertEqual(result["streams"]["online_events"], 1)
         self.assertEqual(
             sum(point["trips"] for point in result["trends"]),
             3,
         )
+
+    def test_stream_progress_and_period_metrics_change_after_online_commit(self):
+        service = AnalyticsService(self.engine)
+        start = "2024-03-20T00:00:00-04:00"
+        end = "2024-03-21T00:00:00-04:00"
+        before = service.summarize(start, end)
+        self.assertEqual(before["streams"], {
+            "offline_events": 4,
+            "online_events": 0,
+            "latest_online_seq": None,
+            "latest_online_timestamp": None,
+        })
+
+        with self.engine.begin() as connection:
+            self._insert_event(
+                connection, STAGE2_SEQUENCE_START,
+                self._trip("online", "2024-03-20T08:00:00-04:00"),
+                table="online_events",
+            )
+            self._insert_event(
+                connection, STAGE2_SEQUENCE_START + 1,
+                self._trip("outside", "2024-03-21T00:00:00-04:00"),
+                table="online_events",
+            )
+
+        after = service.summarize(start, end)
+        self.assertEqual(after["summary"]["completed_trips"], before["summary"]["completed_trips"] + 1)
+        self.assertEqual(after["streams"], {
+            "offline_events": 4,
+            "online_events": 2,
+            "latest_online_seq": STAGE2_SEQUENCE_START + 1,
+            "latest_online_timestamp": "2024-03-21T00:00:00-04:00",
+        })
+        self.assertEqual(service.summarize(end, "2024-03-22T00:00:00-04:00")["summary"]["completed_trips"], 1)
 
     def test_range_requires_source_offset_and_is_bounded(self):
         with self.assertRaises(ValueError):
             parse_local_range("2024-03-20T00:00:00", "2024-03-20T01:00:00")
         with self.assertRaises(ValueError):
             parse_local_range("2024-03-01T00:00:00-04:00", "2024-04-15T00:00:00-04:00")
+
+    def test_selected_session_excludes_other_online_events(self):
+        session_id = "11111111-1111-4111-8111-111111111111"
+        with self.engine.begin() as connection:
+            connection.execute(text("INSERT INTO replay_sessions VALUES (:session)"), {"session": session_id})
+            self._insert_event(connection, STAGE2_SEQUENCE_START, self._trip("session-trip", "2024-03-20T08:00:00-04:00"), table="online_events")
+            self._insert_event(connection, STAGE2_SEQUENCE_START + 1, self._trip("other-trip", "2024-03-20T09:00:00-04:00"), table="online_events")
+            connection.execute(text("INSERT INTO replay_session_events VALUES (:session, :seq)"), {"session": session_id, "seq": STAGE2_SEQUENCE_START})
+        service = AnalyticsService(self.engine)
+        result = service.summarize("2024-03-20T00:00:00-04:00", "2024-03-21T00:00:00-04:00", session_id=session_id)
+        self.assertEqual(result["summary"]["completed_trips"], 3)
+        self.assertEqual(result["streams"]["online_events"], 1)
+        self.assertEqual(result["replay_sessions"], [session_id])
+        with self.assertRaises(ValueError):
+            service.summarize("2024-03-20T00:00:00-04:00", "2024-03-21T00:00:00-04:00", session_id="bad")
 
 
 if __name__ == "__main__":

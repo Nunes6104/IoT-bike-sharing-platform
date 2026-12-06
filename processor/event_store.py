@@ -13,6 +13,7 @@ from sqlalchemy import Engine, text
 from sqlalchemy.engine import Connection
 
 from processor.dataset import STAGE2_SEQUENCE_START
+from processor.replay_session import validate_session_id
 from processor.validation import Issue, parse_json_record, parse_source_timestamp, validate_event
 
 
@@ -39,8 +40,26 @@ class EventStore:
     def load_stations(self, path: Path) -> int:
         """Insert or update station reference payloads."""
         stations = json.loads(path.read_text(encoding="utf-8-sig"))
+        serialized_stations = {
+            station["station_id"]: json.dumps(station, ensure_ascii=True)
+            for station in stations
+        }
         with self.engine.begin() as connection:
             self._set_utc(connection)
+            existing_stations = {
+                row.station_id: row.payload
+                for row in connection.execute(
+                    text("SELECT station_id, payload FROM stations")
+                )
+            }
+            if existing_stations != serialized_stations:
+                connection.execute(
+                    text(
+                        "UPDATE stage1_import_status SET status = 'loading', "
+                        "verified_event_count = NULL, verified_sequence_start = NULL, "
+                        "verified_sequence_end = NULL, completed_at = NULL WHERE id = 1"
+                    )
+                )
             for station in stations:
                 statement = (
                     "INSERT INTO stations (station_id, payload) VALUES (:id, :payload) "
@@ -53,7 +72,7 @@ class EventStore:
                     text(statement),
                     {
                         "id": station["station_id"],
-                        "payload": json.dumps(station, ensure_ascii=True),
+                        "payload": serialized_stations[station["station_id"]],
                     },
                 )
         return len(stations)
@@ -126,6 +145,42 @@ class EventStore:
             connection,
             target_table=target_table,
         )
+
+    def ingest_session(
+        self, raw_payload: bytes, *, session_id: str, topic: str
+    ) -> str:
+        """Commit an event and its session membership atomically."""
+        validate_session_id(session_id)
+        with self.engine.begin() as connection:
+            self._set_utc(connection)
+            disposition = self.ingest(
+                raw_payload, source="mqtt", topic=topic, connection=connection
+            )
+            if disposition in ("stored", "warning", "duplicate"):
+                event = parse_json_record(raw_payload.decode("utf-8"))
+                if self.engine.dialect.name == "mysql":
+                    session_sql = (
+                        "INSERT INTO replay_sessions (session_id) VALUES (:session_id) "
+                        "ON DUPLICATE KEY UPDATE session_id = session_id"
+                    )
+                    membership_sql = (
+                        "INSERT INTO replay_session_events (session_id, seq) VALUES (:session_id, :seq) "
+                        "ON DUPLICATE KEY UPDATE seq = seq"
+                    )
+                else:
+                    session_sql = (
+                        "INSERT INTO replay_sessions (session_id) VALUES (:session_id) "
+                        "ON CONFLICT(session_id) DO NOTHING"
+                    )
+                    membership_sql = (
+                        "INSERT INTO replay_session_events (session_id, seq) VALUES (:session_id, :seq) "
+                        "ON CONFLICT(session_id, seq) DO NOTHING"
+                    )
+                connection.execute(text(session_sql), {"session_id": session_id})
+                connection.execute(
+                    text(membership_sql), {"session_id": session_id, "seq": event["seq"]}
+                )
+            return disposition
 
     def quarantine_payload(
         self,

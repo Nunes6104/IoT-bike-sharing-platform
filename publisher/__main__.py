@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from publisher.replay import DEFAULT_CHECKPOINT, create_mqtt_publisher, replay_file
+from processor.replay_session import validate_session_id
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -36,6 +37,7 @@ def main() -> int:
         default=Path(os.environ.get("REPLAY_CHECKPOINT", str(DEFAULT_CHECKPOINT))),
     )
     parser.add_argument("--reset", action="store_true", help="start from line 1 and replace checkpoint")
+    parser.add_argument("--session", help="canonical UUID for a separate replay session")
     parser.add_argument("--host", default=os.environ.get("MQTT_HOST", "mosquitto"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("MQTT_PORT", "1883")))
     parser.add_argument("--username", default=os.environ.get("MQTT_USERNAME", "publisher"))
@@ -63,6 +65,11 @@ def main() -> int:
 
     publisher = None
     try:
+        if args.session:
+            validate_session_id(args.session)
+            args.checkpoint = args.checkpoint.with_name(
+                f"{args.checkpoint.stem}.{args.session}{args.checkpoint.suffix}"
+            )
         password_path = Path(os.environ.get("MQTT_PASSWORD_FILE", args.password_file))
         password = password_path.read_text(encoding="utf-8").strip()
         if not password:
@@ -78,6 +85,8 @@ def main() -> int:
             args.checkpoint,
             publish_and_wait,
             reset=args.reset,
+            session_id=args.session,
+            snapshot_interval=2.0 if args.session else None,
         )
         logging.info("Replay finished; acknowledged %d newly published messages", count)
         return 0

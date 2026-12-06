@@ -21,6 +21,7 @@ class ComposeSecurityConfigurationTests(unittest.TestCase):
             environment = os.environ.copy()
             environment.pop("GROUP_NUMBER", None)
             environment.pop("MQTT_BIND", None)
+            environment.pop("MQTT_HOST_PORT", None)
 
             def resolved_mqtt_port():
                 result = subprocess.run(
@@ -42,11 +43,17 @@ class ComposeSecurityConfigurationTests(unittest.TestCase):
             local_port = resolved_mqtt_port()
             self.assertEqual(local_port["host_ip"], "127.0.0.1")
             self.assertEqual(local_port["target"], 1883)
+            self.assertEqual(local_port["published"], "1883")
 
             environment["MQTT_BIND"] = "0.0.0.0"
             remote_port = resolved_mqtt_port()
             self.assertEqual(remote_port["host_ip"], "0.0.0.0")
             self.assertEqual(remote_port["target"], 1883)
+
+            environment["MQTT_HOST_PORT"] = "28883"
+            alternate_port = resolved_mqtt_port()
+            self.assertEqual(alternate_port["host_ip"], "0.0.0.0")
+            self.assertEqual(alternate_port["published"], "28883")
 
     def test_mqtt_listener_keeps_tls_authentication_and_acl(self):
         config = (ROOT / "mosquitto" / "config" / "mosquitto.conf").read_text(

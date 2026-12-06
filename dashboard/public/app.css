@@ -56,6 +56,9 @@ caption { text-align: left; padding: .55rem; color: #526670; white-space: normal
 th, td { text-align: left; padding: .48rem .6rem; border-bottom: 1px solid #dce5e8; }
 th { background: #f0f5f6; position: sticky; top: 0; z-index: 1; }
 .empty-state { background: #fff8df; border-left: 4px solid #c38a00; padding: .65rem .8rem; }
+.diagnostic-stale, .diagnostic-inconsistent { background: #fff3e0; }
+.diagnostic-stale td:nth-child(2), .diagnostic-inconsistent td:last-child { color: #8a4b00; font-weight: 700; }
+.diagnostic-unavailable { color: #526670; font-style: italic; }
 .map-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr); gap: .9rem; }
 #station-map { height: min(65vh, 620px); min-height: 350px; border: 1px solid #bdcbd0; border-radius: .5rem; background: #e8eff1; }
 .station-list { list-style: none; padding: 0; margin: 0; max-height: 60vh; overflow: auto; }

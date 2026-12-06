@@ -181,6 +181,82 @@ class ReplayTests(unittest.TestCase):
                 lambda topic, payload: None,
             )
 
+    def test_session_envelope_preserves_payload_and_checkpoint_identity(self):
+        session_id = "11111111-1111-4111-8111-111111111111"
+        published = []
+        replay_file(
+            self.data, self.stations, "10", 60, self.checkpoint,
+            lambda topic, payload: published.append(payload),
+            session_id=session_id, sleep=lambda delay: None, clock=lambda: 0.0,
+        )
+        envelope = json.loads(published[0])
+        self.assertEqual(envelope["replay_session_id"], session_id)
+        self.assertEqual(envelope["payload"].encode(), json.dumps(self.events[0]).encode())
+        with self.assertRaises(ValueError):
+            replay_file(
+                self.data, self.stations, "10", 60, self.checkpoint,
+                lambda topic, payload: None,
+                session_id="22222222-2222-4222-8222-222222222222",
+            )
+
+    def test_periodic_snapshots_and_resume_preserve_active_trips(self):
+        start = {
+            "type": "trip_started", "seq": 53725, "ts": "2024-03-20T00:00:00-04:00",
+            "ride_id": "ride", "rideable_type": "classic_bike", "member_casual": "member",
+            "start_station_id": "JC115", "start_lat": 40.7, "start_lng": -74.0,
+        }
+        end = {
+            **start, "type": "trip_ended", "seq": 53726, "ts": "2024-03-20T00:00:05-04:00",
+            "started_at": start["ts"], "ended_at": "2024-03-20T00:00:05-04:00",
+            "duration_s": 5, "end_station_id": "JC115", "end_lat": 40.7, "end_lng": -74.0,
+        }
+        self.data.write_text("".join(json.dumps(e) + "\n" for e in [start, end]), encoding="utf-8")
+        now = [0.0]
+        published = []
+        def sleep(delay):
+            now[0] += delay
+        def fail_end(topic, payload):
+            if topic.endswith("/ended"):
+                raise ConnectionError("interrupted")
+            published.append((now[0], topic, json.loads(payload)))
+        session = "11111111-1111-4111-8111-111111111111"
+        with self.assertRaises(ConnectionError):
+            replay_file(self.data, self.stations, "10", 1, self.checkpoint, fail_end,
+                        session_id=session, snapshot_interval=2, sleep=sleep, clock=lambda: now[0])
+        snapshots = [item for item in published if item[1].endswith("/active")]
+        self.assertEqual([item[0] for item in snapshots], [2, 4])
+        self.assertEqual(snapshots[0][2]["active_trips"], [start])
+        self.assertEqual(json.loads(self.checkpoint.read_text())["next_line"], 2)
+
+        published.clear()
+        replay_file(self.data, self.stations, "10", 1, self.checkpoint,
+                    lambda topic, payload: published.append((now[0], topic, json.loads(payload))),
+                    session_id=session, snapshot_interval=2, sleep=sleep, clock=lambda: now[0])
+        snapshots = [item for item in published if item[1].endswith("/active")]
+        self.assertEqual([item[2]["active_trips"] for item in snapshots], [[start], [start], []])
+        self.assertEqual(snapshots[-1][2]["through_seq"], 53726)
+
+    def test_completed_checkpoint_republishes_snapshot_after_snapshot_failure(self):
+        event = self._event(53725, "2024-03-20T00:00:00-04:00")
+        self.data.write_text(json.dumps(event) + "\n", encoding="utf-8")
+        session = "11111111-1111-4111-8111-111111111111"
+        def fail_snapshot(topic, payload):
+            if topic.endswith("/active"):
+                raise ConnectionError("snapshot delivery failed")
+        with self.assertRaises(ConnectionError):
+            replay_file(self.data, self.stations, "10", 1, self.checkpoint, fail_snapshot,
+                        session_id=session, snapshot_interval=2)
+        published = []
+        count = replay_file(
+            self.data, self.stations, "10", 1, self.checkpoint,
+            lambda topic, payload: published.append((topic, json.loads(payload))),
+            session_id=session, snapshot_interval=2,
+        )
+        self.assertEqual(count, 0)
+        self.assertEqual(len(published), 1)
+        self.assertTrue(published[0][0].endswith("/active"))
+        self.assertEqual(published[0][1]["through_seq"], 53725)
+
 
 if __name__ == "__main__":
     unittest.main()

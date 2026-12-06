@@ -6,7 +6,7 @@ services:
     tmpfs:
       - /run/bike-private
     ports:
-      - "${MQTT_BIND:-127.0.0.1}:1883:1883"
+      - "${MQTT_BIND:-127.0.0.1}:${MQTT_HOST_PORT:-1883}:1883"
     volumes:
       - ./mosquitto/config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - ./mosquitto/start.sh:/app/start.sh:ro

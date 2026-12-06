@@ -5,12 +5,13 @@ This folder contains unit and local integration tests for data validation, inges
 ## Coverage
 
 - Parsing, event validation, source timezone handling, and station references.
-- Compose MQTT loopback/remote binding and broker TLS, authentication, and ACL configuration.
+- Compose MQTT loopback/remote binding, host-port override, and broker TLS, authentication, and ACL configuration.
 - Offline loading, duplicate event handling, conflict audit, and rejected-payload quarantine.
 - Stage 1/Stage 2 source routing, immutable offline records, and live-query exclusion of archived MQTT rows.
 - Fare rounding, e-bike energy, missing coordinates, time-range boundaries, and trend aggregation.
 - Analytics API authentication and bad-range handling; TLS connection configuration and migration idempotency.
 - Latest station snapshot ordering, warning retention, missing reports/coordinates, and API authentication/query validation.
+- Stage 1 completion-marker invalidation after changed/added station references, safe no-op reference upserts, and subprocess crash/retry recovery across a committed loader batch.
 - Stage 2 active-trip snapshots, including matched starts/ends, historical Stage 1 starts, and rejected end events.
 - MQTT topic routing, replay interval scaling, checkpoint resume, and failed publish handling.
 - Station/day feature windows, trip de-duplication, missing energy/occupancy, clustering model persistence/prediction, explainable flags, and authenticated ML API range/evolution behavior.
@@ -33,6 +34,7 @@ python -m unittest discover -s tests -v
 ```
 
 Run an individual module with, for example, `python -m unittest tests.test_replay -v`. See the root [README](../README.md) for Compose checks.
+Run the focused loader recovery checks with `python -m unittest tests.test_stage1_import tests.test_loader_local -v`; both are discovered by the repository's `unittest` runner.
 
 The dashboard's pure date parser/formatter checks use Node.js and its pinned Leaflet install:
 

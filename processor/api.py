@@ -56,11 +56,14 @@ def create_handler(engine: Engine, token: str) -> type[BaseHTTPRequestHandler]:
                 self._send_json(401, {"error": "unauthorized"})
                 return
             if path.path == "/api/stations/latest":
-                if path.query:
-                    self._send_json(400, {"error": "query parameters are not supported"})
-                    return
                 try:
-                    result = stations.latest()
+                    query = parse_qs(path.query, strict_parsing=True, keep_blank_values=True)
+                    if set(query) - {"session"} or any(len(values) != 1 for values in query.values()):
+                        raise ValueError("only one session parameter is supported")
+                    result = stations.latest(query["session"][0] if "session" in query else None)
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
                 except Exception:
                     LOGGER.exception("Station snapshot request failed")
                     self._send_json(500, {"error": "station snapshot request failed"})
@@ -107,8 +110,8 @@ def create_handler(engine: Engine, token: str) -> type[BaseHTTPRequestHandler]:
                 self._send_json(404, {"error": "not found"})
                 return
             try:
-                query = parse_qs(path.query, strict_parsing=True)
-                if set(query) - {"start", "end", "bucket"}:
+                query = parse_qs(path.query, strict_parsing=True, keep_blank_values=True)
+                if set(query) - {"start", "end", "bucket", "session"}:
                     raise ValueError("unsupported query parameter")
                 if "start" not in query or "end" not in query:
                     raise ValueError("start and end parameters are required")
@@ -118,6 +121,7 @@ def create_handler(engine: Engine, token: str) -> type[BaseHTTPRequestHandler]:
                     query["start"][0],
                     query["end"][0],
                     query.get("bucket", ["day"])[0],
+                    query["session"][0] if "session" in query else None,
                 )
             except ValueError as exc:
                 self._send_json(400, {"error": str(exc)})

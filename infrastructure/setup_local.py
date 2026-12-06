@@ -111,8 +111,10 @@ def provision(openssl: str, group: str, hostnames: list[str]) -> None:
     (mqtt / "acl").write_bytes((
         f"user publisher\ntopic write {topic}/status/+\n"
         f"topic write {topic}/trips/started\ntopic write {topic}/trips/ended\n"
+        f"topic write {topic}/trips/active\n"
         f"user processor\ntopic read {topic}/status/+\n"
         f"topic read {topic}/trips/started\ntopic read {topic}/trips/ended\n"
+        f"topic read {topic}/trips/active\n"
         f"user health\ntopic write {topic}/health\n").encode("utf-8"))
 
     for name in ("db-root.password", "db-user.password"):

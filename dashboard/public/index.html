@@ -21,6 +21,10 @@
         <option value="pt-PT">Português (Portugal)</option>
       </select>
     </div>
+    <div class="header-actions">
+      <label for="replay-session" data-i18n="replaySessionLabel">Replay session</label>
+      <select id="replay-session"><option value="">All stored online events</option></select>
+    </div>
     <nav data-i18n-aria="navAria" aria-label="Dashboard pages">
       <a href="/bike-sharing" data-route="analytics" data-i18n="analyticsNav">Analytics</a>
       <a href="/bike-sharing/map" data-route="map" data-i18n="mapNav">Station map</a>
@@ -41,14 +45,17 @@
     <section id="analytics-page" class="page" aria-labelledby="analytics-heading">
       <h2 id="analytics-heading" data-i18n="analyticsHeading">Historical analytics</h2>
       <p class="muted" data-i18n="timezoneNote">Trip start times and bucket labels use the source UTC−04:00 timezone. The end time is exclusive.</p>
+      <h3 data-i18n="streamHeading">Historical replay progress</h3>
+      <p class="muted" data-i18n="streamNote">Stored event totals cover all dates, not the selected period. They do not prove that the publisher is running; events are historical, not current bike positions.</p>
+      <div id="stream-progress" class="cards"></div>
       <form id="filters" novalidate>
         <div class="filter-field">
           <label for="start" data-i18n="fromLabel">From (UTC−04:00)</label>
-          <input id="start" type="datetime-local" min="2024-01-01T00:00" max="2024-12-31T23:58" value="2024-03-13T00:00" required aria-describedby="date-format-help">
+          <input id="start" type="datetime-local" min="2024-03-01T00:00" max="2024-03-31T23:58" value="2024-03-13T00:00" required aria-describedby="date-format-help">
         </div>
         <div class="filter-field">
           <label for="end" data-i18n="untilLabel">Until, exclusive (UTC−04:00)</label>
-          <input id="end" type="datetime-local" min="2024-01-01T00:01" max="2024-12-31T23:59" value="2024-03-23T00:00" required aria-describedby="date-format-help">
+          <input id="end" type="datetime-local" min="2024-03-01T00:01" max="2024-03-31T23:59" value="2024-03-23T00:00" required aria-describedby="date-format-help">
         </div>
         <div class="filter-field">
           <label for="bucket" data-i18n="bucketLabel">Trend interval</label>
@@ -58,7 +65,7 @@
             <option value="week" data-i18n="weekly">Weekly (Monday start)</option>
           </select>
         </div>
-        <span id="date-format-help" class="field-help" data-i18n="dateFormatHelp">Select dates in 2024 and times in UTC−04:00. The end must be after the start; it is adjusted if the start moves past it.</span>
+        <span id="date-format-help" class="field-help" data-i18n="dateFormatHelp">Select dates in March 2024 in UTC−04:00. Offline: 13–19 March; online replay: 20–22 March. The end is exclusive.</span>
       </form>
 
       <p id="empty-analytics" class="empty-state" data-i18n="emptyAnalytics" hidden>No completed trips match this period.</p>
@@ -120,8 +127,27 @@
     <section id="map-page" class="page" aria-labelledby="map-heading" hidden>
       <h2 id="map-heading" data-i18n="mapHeading">Station availability map</h2>
       <p class="muted" data-i18n="mapScope">Latest committed station reports, independent of analytics filters. Report times are historical source times (UTC−04:00), not live telemetry.</p>
+      <section aria-labelledby="station-diagnostics-heading">
+        <h3 id="station-diagnostics-heading" data-i18n="stationDiagnosticsHeading">Station freshness and inventory diagnostics</h3>
+        <p class="muted" data-i18n="stationDiagnosticsNote">Inventory is the last reported count and may not reflect current physical availability. Freshness is measured against the newest committed event; missing data remains unknown.</p>
+        <div id="station-diagnostics-summary" class="cards" data-i18n-aria="stationDiagnosticsSummaryAria" aria-label="Station freshness and inventory summary"></div>
+        <div class="table-wrap">
+          <table>
+            <caption data-i18n="stationDiagnosticsCaption">Reported counts are not live inventory. Available e-bikes are included in available bikes; disabled bikes and docks are counted separately.</caption>
+            <thead><tr>
+              <th data-i18n="stationColumn">Station</th><th data-i18n="freshnessColumn">Freshness</th>
+              <th data-i18n="reportAgeColumn">Age vs latest event (seconds)</th>
+              <th data-i18n="bikesAvailable">Available bikes</th><th data-i18n="disabledBikes">Disabled bikes</th>
+              <th data-i18n="docksAvailable">Available docks</th><th data-i18n="disabledDocks">Disabled docks</th>
+              <th data-i18n="capacity">Capacity</th><th data-i18n="inventoryCheckColumn">Inventory check</th>
+            </tr></thead>
+            <tbody id="station-diagnostics"></tbody>
+          </table>
+        </div>
+      </section>
       <h3 data-i18n="activeTripsHeading">Active trips in the Stage 2 stream</h3>
       <p class="muted" data-i18n="activeTripsNote">A trip is open when its latest Stage 2 event is a start without a matching end. Times are historical source/replay times, not present-day riders; incomplete source records can remain open.</p>
+      <p id="active-trips-source" class="muted"></p>
       <div id="active-trips-summary" class="cards" data-i18n-aria="activeTripsSummaryAria" aria-label="Active trip summary"></div>
       <p id="active-trips-empty" class="empty-state" data-i18n="activeTripsEmpty" hidden>No unmatched Stage 2 trip starts.</p>
       <div class="table-wrap">
@@ -167,6 +193,21 @@
       </form>
       <p id="profiles-empty" class="empty-state" data-i18n="profilesEmpty" hidden>No model or station profiles are available for this range.</p>
       <div id="profile-summary" class="cards" data-i18n-aria="profileSummaryAria" aria-label="Profile model summary"></div>
+      <h3 data-i18n="clusterSummaryHeading">Cluster summary for the latest selected day</h3>
+      <p class="muted" data-i18n="clusterSummaryNote">Values are unweighted station averages for the latest day with profiles in the selected range. Missing values are excluded; empty/full percentages are shares of observed reports, not time.</p>
+      <p id="cluster-summary-date" class="muted"></p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th data-i18n="clusterColumn">Cluster</th><th data-i18n="stationCountColumn">Stations</th>
+            <th data-i18n="turnoverColumn">Trips per dock</th><th data-i18n="netFlowColumn">Net arrivals/day</th>
+            <th data-i18n="avgColumn">Avg duration (min)</th><th data-i18n="casualShareColumn">Casual share</th>
+            <th data-i18n="electricShareColumn">E-bike share</th><th data-i18n="occupancyColumn">Mean reported occupancy</th>
+            <th data-i18n="emptyShareColumn">Empty update share (%)</th><th data-i18n="fullShareColumn">Full update share (%)</th>
+          </tr></thead>
+          <tbody id="cluster-summary"></tbody>
+        </table>
+      </div>
       <h3 data-i18n="clusterEvolutionHeading">Station count by cluster and day</h3>
       <div id="cluster-chart" class="chart"></div>
       <div class="table-wrap">

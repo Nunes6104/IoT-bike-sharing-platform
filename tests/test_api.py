@@ -43,6 +43,20 @@ class AnalyticsApiTests(unittest.TestCase):
                     validation_reason TEXT
                 )
             """))
+            connection.execute(text("CREATE TABLE replay_sessions (session_id TEXT PRIMARY KEY)"))
+            connection.execute(text("""
+                CREATE TABLE replay_trip_snapshots (
+                    snapshot_id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+                    through_seq INTEGER NOT NULL, source_timestamp TEXT NOT NULL,
+                    received_at DATETIME DEFAULT CURRENT_TIMESTAMP, payload TEXT NOT NULL
+                )
+            """))
+            connection.execute(text("""
+                CREATE TABLE replay_session_events (
+                    session_id TEXT NOT NULL, seq INTEGER NOT NULL,
+                    PRIMARY KEY (session_id, seq)
+                )
+            """))
             connection.execute(text("""
                 CREATE TABLE ml_models (
                     model_id TEXT PRIMARY KEY, training_start TEXT, training_end TEXT,
@@ -100,6 +114,12 @@ class AnalyticsApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(payload["summary"]["completed_trips"], 0)
         self.assertEqual(payload["bucket"], "day")
+        self.assertEqual(payload["streams"], {
+            "offline_events": 0,
+            "online_events": 0,
+            "latest_online_seq": None,
+            "latest_online_timestamp": None,
+        })
 
     def test_latest_station_snapshot_requires_authentication_and_rejects_query(self):
         status, payload = self.request("/api/stations/latest")
@@ -117,6 +137,30 @@ class AnalyticsApiTests(unittest.TestCase):
         self.assertEqual(payload["active_trips"], [])
         self.assertIn("fetched_at", payload)
         self.assertIsNone(payload["latest_committed_event_at"])
+
+    def test_selected_session_is_validated_on_analytics_and_map(self):
+        session_id = "11111111-1111-4111-8111-111111111111"
+        with self.engine.begin() as connection:
+            connection.execute(
+                text("INSERT INTO replay_sessions VALUES (:session)"),
+                {"session": session_id},
+            )
+        base = (
+            "/api/analytics?start=2024-03-20T00%3A00%3A00-04%3A00"
+            "&end=2024-03-21T00%3A00%3A00-04%3A00&session="
+        )
+        for path in (base + session_id, "/api/stations/latest?session=" + session_id):
+            status, payload = self.request(path, "test-token")
+            self.assertEqual(status, 200)
+            self.assertEqual(payload["replay_session_id"], session_id)
+            self.assertEqual(payload["replay_sessions"], [session_id])
+        for path in (
+            base + "bad", base, "/api/stations/latest?session=bad",
+            "/api/stations/latest?session=",
+        ):
+            status, payload = self.request(path, "test-token")
+            self.assertEqual(status, 400)
+            self.assertIn("error", payload)
 
     def test_ml_model_and_profiles_require_authentication(self):
         status, payload = self.request("/api/ml/model")

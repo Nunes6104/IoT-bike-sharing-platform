@@ -9,6 +9,8 @@ from typing import Any
 from sqlalchemy import Engine
 
 from processor.event_store import EventStore
+from processor.replay_session import validate_session_id
+from processor.replay_snapshot import store_snapshot
 from processor.validation import Issue, parse_json_record
 
 
@@ -80,6 +82,7 @@ def run_subscriber(
             (f"idc/fc{group_number}/status/+", 1),
             (f"idc/fc{group_number}/trips/started", 1),
             (f"idc/fc{group_number}/trips/ended", 1),
+            (f"idc/fc{group_number}/trips/active", 1),
         ]
         result, _ = client_instance.subscribe(topics)
         if result != mqtt.MQTT_ERR_SUCCESS:
@@ -104,6 +107,22 @@ def run_subscriber(
     def on_message(client_instance, userdata, message):
         payload = bytes(message.payload)
         try:
+            session_id = None
+            if message.topic == f"idc/fc{group_number}/trips/active":
+                try:
+                    disposition = store_snapshot(engine, station_ids, payload)
+                except (UnicodeError, ValueError, RecursionError) as exc:
+                    event_store.quarantine_payload(
+                        payload, source="mqtt", topic=message.topic,
+                        issues=[Issue("error", "active_trip_snapshot", str(exc))],
+                    )
+                    disposition = "rejected"
+                if disposition == "rejected":
+                    LOGGER.warning("MQTT snapshot rejected topic=%s", message.topic)
+                ack_result = client_instance.ack(message.mid, message.qos)
+                if ack_result != mqtt.MQTT_ERR_SUCCESS:
+                    raise RuntimeError(f"MQTT acknowledgment failed: {ack_result}")
+                return
             try:
                 event = parse_json_record(payload.decode("utf-8"))
             except (UnicodeDecodeError, ValueError, RecursionError):
@@ -111,9 +130,25 @@ def run_subscriber(
                     payload, source="mqtt", topic=message.topic
                 )
             else:
-                route_issues = validate_topic_event(
-                    message.topic, group_number, event
-                )
+                original_payload = payload
+                if "replay_session_id" in event:
+                    try:
+                        if set(event) != {"replay_session_id", "payload"} or not isinstance(event["payload"], str):
+                            raise ValueError("invalid replay session envelope")
+                        session_id = validate_session_id(event["replay_session_id"])
+                        original_payload = event["payload"].encode("utf-8")
+                        event = parse_json_record(event["payload"])
+                    except (ValueError, UnicodeError, RecursionError) as exc:
+                        event_store.quarantine_payload(
+                            payload, source="mqtt", topic=message.topic,
+                            issues=[Issue("error", "replay_session", str(exc))],
+                        )
+                        event = None
+                if event is None:
+                    disposition = "rejected"
+                    route_issues = []
+                else:
+                    route_issues = validate_topic_event(message.topic, group_number, event)
                 if route_issues:
                     event_store.quarantine_payload(
                         payload,
@@ -122,7 +157,11 @@ def run_subscriber(
                         issues=route_issues,
                     )
                     disposition = "rejected"
-                else:
+                elif event is not None and session_id is not None:
+                    disposition = event_store.ingest_session(
+                        original_payload, session_id=session_id, topic=message.topic
+                    )
+                elif event is not None:
                     disposition = event_store.ingest(
                         payload, source="mqtt", topic=message.topic
                     )

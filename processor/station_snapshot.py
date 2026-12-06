@@ -2,12 +2,15 @@
 
 import json
 import math
+from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import Engine, text
 
 from processor.dataset import STAGE2_SEQUENCE_START
+from processor.session_queries import available_sessions, session_filter
+from processor.validation import validate_event
 
 
 STALE_STATUS_SECONDS = 30 * 60
@@ -19,8 +22,8 @@ _SNAPSHOT_QUERY = """
         FROM events
         WHERE seq < :stage2_sequence_start
         UNION ALL
-        SELECT seq, type, ts_utc, payload, validation_status, validation_reason
-        FROM online_events
+        SELECT e.seq, e.type, e.ts_utc, e.payload, e.validation_status, e.validation_reason
+        FROM online_events AS e WHERE {session_filter}
     ),
     ranked_statuses AS (
         SELECT
@@ -81,6 +84,7 @@ _ACTIVE_TRIPS_QUERY = """
         WHERE e.type IN ('trip_started', 'trip_ended')
           AND e.validation_status != 'rejected'
           AND e.seq >= :stage2_sequence_start
+          AND {session_filter}
     )
     SELECT
         seq,
@@ -177,11 +181,13 @@ class StationSnapshotService:
     def __init__(self, engine: Engine):
         self.engine = engine
 
-    def latest(self) -> dict[str, Any]:
+    def latest(self, session_id: str | None = None) -> dict[str, Any]:
         """Read reference stations, statuses, and metadata in one SQL snapshot."""
         with self.engine.connect() as connection:
             if self.engine.dialect.name == "mysql":
                 connection.execute(text("SET SESSION time_zone='+00:00'"))
+            sessions = available_sessions(connection, session_id)
+            online_filter = session_filter(session_id, "e")
             station_id_expression = (
                 "JSON_UNQUOTE(JSON_EXTRACT(e.payload, '$.station_id'))"
                 if self.engine.dialect.name == "mysql"
@@ -194,16 +200,28 @@ class StationSnapshotService:
             )
             rows = connection.execute(
                 text(_SNAPSHOT_QUERY.format(
-                    station_id_expression=station_id_expression
+                    station_id_expression=station_id_expression,
+                    session_filter=online_filter,
                 )),
-                {"stage2_sequence_start": STAGE2_SEQUENCE_START},
+                {"stage2_sequence_start": STAGE2_SEQUENCE_START, "session_id": session_id},
             ).all()
             active_trip_rows = connection.execute(
                 text(_ACTIVE_TRIPS_QUERY.format(
-                    ride_id_expression=ride_id_expression
+                    ride_id_expression=ride_id_expression,
+                    session_filter=online_filter,
                 )),
-                {"stage2_sequence_start": STAGE2_SEQUENCE_START},
+                {"stage2_sequence_start": STAGE2_SEQUENCE_START, "session_id": session_id},
             ).all()
+            publisher_snapshot_row = None
+            if session_id is not None:
+                publisher_snapshot_row = connection.execute(
+                    text(
+                        "SELECT payload, received_at FROM replay_trip_snapshots "
+                        "WHERE session_id = :session_id "
+                        "ORDER BY through_seq DESC, received_at DESC, snapshot_id DESC LIMIT 1"
+                    ),
+                    {"session_id": session_id},
+                ).first()
 
         latest_event_at = rows[0].latest_event_time if rows else None
         active_trips = []
@@ -219,6 +237,31 @@ class StationSnapshotService:
                 "validation_status": row.validation_status,
                 "warnings": _validation_warnings(row.validation_reason),
             })
+        publisher_snapshot = None
+        if publisher_snapshot_row is not None:
+            data = json.loads(publisher_snapshot_row.payload)
+            station_ids = {row.reference_station_id for row in rows if row.reference_station_id}
+            active_trips = []
+            for event in reversed(data["active_trips"]):
+                warnings = [
+                    asdict(issue) for issue in validate_event(event, station_ids)
+                    if issue.severity == "warning"
+                ]
+                active_trips.append({
+                    "ride_id": event["ride_id"],
+                    "seq": event["seq"],
+                    "started_at": event["ts"],
+                    "start_station_id": event.get("start_station_id"),
+                    "rideable_type": event.get("rideable_type"),
+                    "member_casual": event.get("member_casual"),
+                    "validation_status": "warning" if warnings else "valid",
+                    "warnings": warnings,
+                })
+            publisher_snapshot = {
+                "through_seq": data["through_seq"],
+                "source_timestamp": data["source_timestamp"],
+                "received_at": _iso_utc(publisher_snapshot_row.received_at),
+            }
 
         stations = []
         for row in rows:
@@ -283,8 +326,11 @@ class StationSnapshotService:
             })
 
         return {
+            "replay_sessions": sessions,
+            "replay_session_id": session_id,
             "fetched_at": datetime.now(timezone.utc).isoformat(),
             "latest_committed_event_at": _iso_utc(latest_event_at),
             "active_trips": active_trips,
+            "publisher_trip_snapshot": publisher_snapshot,
             "stations": stations,
         }

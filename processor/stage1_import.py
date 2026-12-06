@@ -81,7 +81,20 @@ def complete_stage1_import(
         return False
 
     event_digest = hashlib.sha256()
-    with engine.connect() as connection:
+    expected_stations = {
+        station["station_id"]: station for station in source_stations
+    }
+    if len(expected_stations) != STAGE1_STATION_COUNT:
+        return False
+
+    with engine.begin() as connection:
+        marker_query = "SELECT status FROM stage1_import_status WHERE id = 1"
+        if engine.dialect.name == "mysql":
+            marker_query += " FOR UPDATE"
+        marker = connection.execute(text(marker_query)).first()
+        if marker is None or marker.status != "loading":
+            return False
+
         event_rows = connection.execute(
             text(
                 "SELECT seq, payload, validation_status FROM events "
@@ -101,24 +114,17 @@ def complete_stage1_import(
         station_rows = connection.execute(
             text("SELECT station_id, payload FROM stations ORDER BY station_id")
         ).all()
-    if len(station_rows) != STAGE1_STATION_COUNT:
-        return False
+        if len(station_rows) != STAGE1_STATION_COUNT:
+            return False
+        try:
+            persisted_stations = {
+                row.station_id: json.loads(row.payload) for row in station_rows
+            }
+        except (TypeError, ValueError):
+            return False
+        if persisted_stations != expected_stations:
+            return False
 
-    expected_stations = {
-        station["station_id"]: station for station in source_stations
-    }
-    if len(expected_stations) != STAGE1_STATION_COUNT:
-        return False
-    try:
-        persisted_stations = {
-            row.station_id: json.loads(row.payload) for row in station_rows
-        }
-    except (TypeError, ValueError):
-        return False
-    if persisted_stations != expected_stations:
-        return False
-
-    with engine.begin() as connection:
         result = connection.execute(
             text(
                 "UPDATE stage1_import_status SET status = 'complete', "

@@ -10,8 +10,10 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
+from uuid import uuid4
 
 from processor.validation import load_station_ids, parse_json_record, parse_source_timestamp, validate_event
+from processor.replay_session import validate_session_id, wrap_session_event
 
 
 LOGGER = logging.getLogger("publisher.replay")
@@ -46,6 +48,7 @@ def load_checkpoint(
     group_number: str,
     speed: float,
     reset: bool = False,
+    session_id: str | None = None,
 ) -> dict:
     """Load a compatible replay checkpoint or initialize an empty one."""
     if reset and path.exists():
@@ -58,6 +61,7 @@ def load_checkpoint(
             "speed": speed,
             "next_line": 1,
             "last_timestamp": None,
+            "session_id": session_id,
         }
     checkpoint = json.loads(path.read_text(encoding="utf-8"))
     expected = {
@@ -65,6 +69,7 @@ def load_checkpoint(
         "dataset_sha256": file_digest,
         "group_number": group_number,
         "speed": speed,
+        "session_id": session_id,
     }
     if any(checkpoint.get(key) != value for key, value in expected.items()):
         raise ValueError("checkpoint belongs to a different dataset or replay configuration")
@@ -112,6 +117,8 @@ def replay_file(
     publish_and_wait: Callable[[str, bytes], object | None],
     *,
     reset: bool = False,
+    session_id: str | None = None,
+    snapshot_interval: float | None = None,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> int:
@@ -120,9 +127,15 @@ def replay_file(
         raise ValueError("group number must contain exactly two digits")
     if speed <= 0:
         raise ValueError("replay speed must be positive")
+    if session_id is not None:
+        validate_session_id(session_id)
+    if snapshot_interval is not None and (session_id is None or snapshot_interval <= 0):
+        raise ValueError("active-trip snapshots require a session and a positive interval")
     station_ids = load_station_ids(stations_path)
     file_digest = dataset_digest(path)
-    checkpoint = load_checkpoint(checkpoint_path, file_digest, group_number, speed, reset)
+    checkpoint = load_checkpoint(
+        checkpoint_path, file_digest, group_number, speed, reset, session_id
+    )
     previous_timestamp = (
         parse_source_timestamp(checkpoint["last_timestamp"])
         if checkpoint["last_timestamp"] else None
@@ -130,6 +143,10 @@ def replay_file(
     deadline = clock()
     published = 0
     pending: list[tuple[int, datetime, object | None]] = []
+    active_trips: dict[str, dict] = {}
+    through_seq: int | None = None
+    through_timestamp: str | None = None
+    next_snapshot = clock() + snapshot_interval if snapshot_interval is not None else None
 
     def acknowledge_batch() -> None:
         nonlocal published
@@ -146,9 +163,33 @@ def replay_file(
         published += len(pending)
         pending.clear()
 
+    def update_active(event: dict) -> None:
+        nonlocal through_seq, through_timestamp
+        through_seq = event["seq"]
+        through_timestamp = event["ts"]
+        if event["type"] == "trip_started":
+            active_trips[event["ride_id"]] = event
+        elif event["type"] == "trip_ended":
+            active_trips.pop(event["ride_id"], None)
+
+    def publish_snapshot() -> None:
+        if through_seq is None or through_timestamp is None:
+            return
+        acknowledge_batch()
+        payload = json.dumps({
+            "snapshot_id": str(uuid4()),
+            "replay_session_id": session_id,
+            "through_seq": through_seq,
+            "source_timestamp": through_timestamp,
+            "active_trips": sorted(active_trips.values(), key=lambda event: event["seq"]),
+        }, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+        _wait_for_ack(publish_and_wait(f"idc/fc{group_number}/trips/active", payload))
+
     with path.open("rb") as source:
         for line_number, raw_line in enumerate(source, 1):
             if line_number < checkpoint["next_line"]:
+                if snapshot_interval is not None:
+                    update_active(parse_json_record(raw_line.decode("utf-8")))
                 continue
             payload = raw_line.rstrip(b"\r\n")
             try:
@@ -165,16 +206,31 @@ def replay_file(
                 if interval < 0:
                     raise ValueError(f"source timestamp moved backwards at line {line_number}")
                 deadline += interval / speed
-                delay = deadline - clock()
-                if delay > 0:
-                    sleep(delay)
+                while True:
+                    now = clock()
+                    if next_snapshot is not None and now >= next_snapshot:
+                        publish_snapshot()
+                        next_snapshot = clock() + snapshot_interval
+                        continue
+                    delay = deadline - now
+                    if delay <= 0:
+                        break
+                    if next_snapshot is None:
+                        sleep(delay)
+                        break
+                    sleep(min(delay, next_snapshot - now))
 
-            receipt = publish_and_wait(event_topic(event, group_number), payload)
+            mqtt_payload = wrap_session_event(session_id, payload) if session_id else payload
+            receipt = publish_and_wait(event_topic(event, group_number), mqtt_payload)
             pending.append((line_number, timestamp, receipt))
+            if snapshot_interval is not None:
+                update_active(event)
             if len(pending) >= CHECKPOINT_INTERVAL:
                 acknowledge_batch()
             previous_timestamp = timestamp
     acknowledge_batch()
+    if snapshot_interval is not None and through_seq is not None:
+        publish_snapshot()
     return published
 
 

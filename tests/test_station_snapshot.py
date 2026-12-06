@@ -8,6 +8,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.pool import StaticPool
 
 from processor.dataset import STAGE2_SEQUENCE_START
+from processor.replay_snapshot import store_snapshot
 from processor.station_snapshot import StationSnapshotService
 
 
@@ -42,6 +43,20 @@ class StationSnapshotTests(unittest.TestCase):
                     validation_reason TEXT
                 )
             """))
+            connection.execute(text("CREATE TABLE replay_sessions (session_id TEXT PRIMARY KEY)"))
+            connection.execute(text("""
+                CREATE TABLE replay_session_events (
+                    session_id TEXT NOT NULL, seq INTEGER NOT NULL,
+                    PRIMARY KEY (session_id, seq)
+                )
+            """))
+            connection.execute(text("""
+                CREATE TABLE replay_trip_snapshots (
+                    snapshot_id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+                    through_seq INTEGER NOT NULL, source_timestamp TEXT NOT NULL,
+                    received_at DATETIME DEFAULT CURRENT_TIMESTAMP, payload TEXT NOT NULL
+                )
+            """))
             references = [
                 {
                     "station_id": "JC001", "name": "Valid", "lat": 40.7,
@@ -64,6 +79,34 @@ class StationSnapshotTests(unittest.TestCase):
 
     def tearDown(self):
         self.engine.dispose()
+
+    def test_publisher_snapshot_is_validated_idempotent_and_used_for_session(self):
+        session = "11111111-1111-4111-8111-111111111111"
+        trip = {
+            "type": "trip_started", "seq": 53725, "ts": "2024-03-20T00:00:00-04:00",
+            "ride_id": "ride", "rideable_type": "classic_bike", "member_casual": "member",
+            "start_station_id": "JC001", "start_lat": 40.7, "start_lng": -74.0,
+        }
+        snapshot = {
+            "snapshot_id": "22222222-2222-4222-8222-222222222222",
+            "replay_session_id": session, "through_seq": 53725,
+            "source_timestamp": trip["ts"], "active_trips": [trip],
+        }
+        with self.engine.begin() as connection:
+            connection.execute(text("INSERT INTO replay_sessions VALUES (:id)"), {"id": session})
+        payload = json.dumps(snapshot).encode()
+        self.assertEqual(store_snapshot(self.engine, {"JC001"}, payload), "stored")
+        self.assertEqual(store_snapshot(self.engine, {"JC001"}, payload), "duplicate")
+        result = StationSnapshotService(self.engine).latest(session_id=session)
+        self.assertEqual(result["publisher_trip_snapshot"]["through_seq"], 53725)
+        self.assertEqual(result["active_trips"][0]["ride_id"], "ride")
+        self.assertIsNone(StationSnapshotService(self.engine).latest()["publisher_trip_snapshot"])
+        snapshot["active_trips"] = [trip, trip]
+        with self.assertRaisesRegex(ValueError, "duplicate ride"):
+            store_snapshot(self.engine, {"JC001"}, json.dumps(snapshot).encode())
+        snapshot["active_trips"] = []
+        with self.assertRaisesRegex(ValueError, "conflicts"):
+            store_snapshot(self.engine, {"JC001"}, json.dumps(snapshot).encode())
 
     def insert_status(
         self, seq, source_time, bikes, *,
@@ -222,6 +265,21 @@ class StationSnapshotTests(unittest.TestCase):
             snapshot["latest_committed_event_at"],
             "2024-03-20T04:01:00+00:00",
         )
+
+    def test_selected_session_controls_status_and_open_trips(self):
+        session_id = "11111111-1111-4111-8111-111111111111"
+        self.insert_status(1, "2024-03-19T23:00:00-04:00", 3)
+        self.insert_status(53725, "2024-03-20T00:01:00-04:00", 5)
+        self.insert_status(53726, "2024-03-21T00:01:00-04:00", 1)
+        self.insert_trip_event(53727, "trip_started", "selected", "2024-03-20T00:02:00-04:00")
+        self.insert_trip_event(53728, "trip_started", "other", "2024-03-21T00:02:00-04:00")
+        with self.engine.begin() as connection:
+            connection.execute(text("INSERT INTO replay_sessions VALUES (:session)"), {"session": session_id})
+            for seq in (53725, 53727):
+                connection.execute(text("INSERT INTO replay_session_events VALUES (:session, :seq)"), {"session": session_id, "seq": seq})
+        snapshot = StationSnapshotService(self.engine).latest(session_id)
+        self.assertEqual(snapshot["stations"][0]["status"]["seq"], 53725)
+        self.assertEqual([trip["ride_id"] for trip in snapshot["active_trips"]], ["selected"])
 
 
 if __name__ == "__main__":

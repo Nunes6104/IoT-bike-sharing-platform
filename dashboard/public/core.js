@@ -54,7 +54,64 @@
     return formatTimestamp(value + "T00:00:00-04:00");
   }
 
-  const api = { parseDateTime: parseDateTime, minimumEnd: minimumEnd, formatTimestamp: formatTimestamp, formatBucket: formatBucket };
+  function inventoryCheck(station) {
+    const status = station && station.status;
+    const capacity = station && station.capacity;
+    const counts = status && [
+      status.num_bikes_available,
+      status.num_bikes_disabled,
+      status.num_docks_available,
+      status.num_docks_disabled
+    ];
+    if (!Number.isInteger(capacity) || capacity < 0
+      || !counts || counts.some(function (value) {
+        return !Number.isInteger(value) || value < 0;
+      })) {
+      return { state: "unknown", inventoryTotal: null };
+    }
+    const inventoryTotal = counts.reduce(function (total, value) { return total + value; }, 0);
+    return {
+      state: inventoryTotal === capacity ? "matches" : "differs",
+      inventoryTotal: inventoryTotal
+    };
+  }
+
+  function latestClusterSummary(profiles) {
+    if (!profiles.length) return { date: null, clusters: [] };
+    const date = profiles.reduce(function (latest, profile) {
+      return profile.window_start > latest ? profile.window_start : latest;
+    }, profiles[0].window_start);
+    const groups = new Map();
+    profiles.filter(function (profile) { return profile.window_start === date; })
+      .forEach(function (profile) {
+        if (!groups.has(profile.cluster_id)) groups.set(profile.cluster_id, []);
+        groups.get(profile.cluster_id).push(profile);
+      });
+    const keys = ["trips_per_capacity", "net_arrivals", "mean_duration_seconds",
+      "casual_share", "electric_share", "mean_occupancy", "empty_report_share",
+      "full_report_share"];
+    const clusters = Array.from(groups, function (entry) {
+      const averages = {};
+      keys.forEach(function (key) {
+        const values = entry[1].map(function (profile) { return profile.features[key]; })
+          .filter(function (value) { return typeof value === "number" && Number.isFinite(value); });
+        averages[key] = values.length
+          ? values.reduce(function (sum, value) { return sum + value; }, 0) / values.length
+          : null;
+      });
+      return { cluster_id: entry[0], stations: entry[1].length, averages: averages };
+    }).sort(function (left, right) { return left.cluster_id - right.cluster_id; });
+    return { date: date, clusters: clusters };
+  }
+
+  const api = {
+    parseDateTime: parseDateTime,
+    minimumEnd: minimumEnd,
+    formatTimestamp: formatTimestamp,
+    formatBucket: formatBucket,
+    inventoryCheck: inventoryCheck,
+    latestClusterSummary: latestClusterSummary
+  };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (root) root.BikeDashboardCore = api;
 }(typeof window !== "undefined" ? window : globalThis));

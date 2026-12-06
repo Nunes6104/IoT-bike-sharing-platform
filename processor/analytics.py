@@ -10,6 +10,7 @@ from sqlalchemy import Engine, text
 
 from processor.calculations import estimate_energy_kwh, estimate_fare_usd
 from processor.dataset import STAGE2_SEQUENCE_START
+from processor.session_queries import available_sessions, session_filter
 from processor.validation import parse_json_record, parse_source_timestamp
 
 
@@ -73,8 +74,10 @@ class AnalyticsService:
     def __init__(self, engine: Engine):
         self.engine = engine
 
-    def summarize(self, start: str, end: str, bucket: str = "day") -> dict[str, Any]:
-        """Return Stage 1 metrics for the half-open local time range [start, end)."""
+    def summarize(
+        self, start: str, end: str, bucket: str = "day", session_id: str | None = None
+    ) -> dict[str, Any]:
+        """Return combined metrics for the half-open local time range [start, end)."""
         start_time, end_time = parse_local_range(start, end)
         if bucket not in ("hour", "day", "week"):
             raise ValueError("bucket must be hour, day, or week")
@@ -84,15 +87,33 @@ class AnalyticsService:
         with self.engine.connect() as connection:
             if self.engine.dialect.name == "mysql":
                 connection.execute(text("SET SESSION time_zone='+00:00'"))
+            sessions = available_sessions(connection, session_id)
+            online_filter = session_filter(session_id, "e")
+            online_params = {"session_id": session_id}
+            offline_count = connection.execute(
+                text("SELECT COUNT(*) FROM events WHERE seq < :stage2_sequence_start"),
+                {"stage2_sequence_start": STAGE2_SEQUENCE_START},
+            ).scalar_one()
+            online_progress = connection.execute(
+                text(
+                    "SELECT COUNT(*) AS event_count, MAX(e.seq) AS latest_seq "
+                    f"FROM online_events AS e WHERE {online_filter}"
+                ),
+                online_params,
+            ).one()
+            latest_online_payload = connection.execute(
+                text("SELECT payload FROM online_events WHERE seq = :seq"),
+                {"seq": online_progress.latest_seq},
+            ).scalar_one_or_none()
             trip_rows = connection.execute(
                 text(
                     "SELECT payload, validation_status FROM events "
                     "WHERE type='trip_ended' AND seq < :stage2_sequence_start "
                     "UNION ALL "
-                    "SELECT payload, validation_status FROM online_events "
-                    "WHERE type='trip_ended'"
+                    "SELECT e.payload, e.validation_status FROM online_events AS e "
+                    f"WHERE e.type='trip_ended' AND {online_filter}"
                 ),
-                {"stage2_sequence_start": STAGE2_SEQUENCE_START},
+                {"stage2_sequence_start": STAGE2_SEQUENCE_START, **online_params},
             ).all()
             station_rows = connection.execute(
                 text(
@@ -100,13 +121,14 @@ class AnalyticsService:
                     "WHERE type='station_status' AND seq < :stage2_sequence_start "
                     "AND ts_utc >= :start AND ts_utc < :end "
                     "UNION ALL "
-                    "SELECT payload FROM online_events "
-                    "WHERE type='station_status' AND ts_utc >= :start AND ts_utc < :end"
+                    "SELECT e.payload FROM online_events AS e "
+                    f"WHERE e.type='station_status' AND e.ts_utc >= :start AND e.ts_utc < :end AND {online_filter}"
                 ),
                 {
                     "start": start_utc,
                     "end": end_utc,
                     "stage2_sequence_start": STAGE2_SEQUENCE_START,
+                    **online_params,
                 },
             ).all()
             reference_rows = connection.execute(text("SELECT payload FROM stations"))
@@ -279,6 +301,17 @@ class AnalyticsService:
             "end": end_time.isoformat(),
             "bucket": bucket,
             "weekly_boundary": "Monday 00:00 local time (UTC-04:00)",
+            "replay_sessions": sessions,
+            "replay_session_id": session_id,
+            "streams": {
+                "offline_events": offline_count,
+                "online_events": online_progress.event_count,
+                "latest_online_seq": online_progress.latest_seq,
+                "latest_online_timestamp": (
+                    parse_json_record(latest_online_payload)["ts"]
+                    if latest_online_payload is not None else None
+                ),
+            },
             "summary": {
                 "completed_trips": total_trips,
                 "duration_seconds_total": total_duration,

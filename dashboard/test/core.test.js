@@ -32,6 +32,74 @@ test("formatter uses fixed UTC-04:00 dd/mm/yyyy hh:mm regardless of host timezon
   assert.equal(core.formatBucket("2024-03-20T08:00-04:00", "hour"), "20/03/2024 08:00");
 });
 
+test("analytics date controls cover both dataset periods but reject adjacent months", function () {
+  const html = fs.readFileSync(path.join(__dirname, "..", "public", "index.html"), "utf8");
+  function bounds(id) {
+    const tag = html.match(new RegExp(`<input id="${id}"[^>]+>`))[0];
+    return {
+      min: tag.match(/\bmin="([^"]+)"/)[1],
+      max: tag.match(/\bmax="([^"]+)"/)[1]
+    };
+  }
+  function includes(range, value) { return range.min <= value && value <= range.max; }
+  const start = bounds("start");
+  const end = bounds("end");
+  assert.ok(includes(start, "2024-03-13T00:00"));
+  assert.ok(includes(start, "2024-03-20T00:00"));
+  assert.ok(includes(end, "2024-03-20T00:00"));
+  assert.ok(includes(end, "2024-03-23T00:00"));
+  for (const range of [start, end]) {
+    assert.ok(!includes(range, "2024-02-29T23:59"));
+    assert.ok(!includes(range, "2024-04-01T00:00"));
+  }
+  assert.equal(core.minimumEnd(start.max), end.max);
+});
+
+test("inventory check compares reported counts with capacity without double-counting e-bikes", function () {
+  const station = {
+    capacity: 14,
+    status: {
+      num_bikes_available: 13,
+      num_ebikes_available: 3,
+      num_bikes_disabled: 1,
+      num_docks_available: 0,
+      num_docks_disabled: 0
+    }
+  };
+  assert.deepEqual(core.inventoryCheck(station), { state: "matches", inventoryTotal: 14 });
+  assert.deepEqual(core.inventoryCheck({
+    capacity: 14,
+    status: { ...station.status, num_docks_available: 1 }
+  }), { state: "differs", inventoryTotal: 15 });
+});
+
+test("inventory check keeps unavailable or incomplete counts unknown", function () {
+  assert.deepEqual(core.inventoryCheck({ capacity: 14, status: null }), {
+    state: "unknown",
+    inventoryTotal: null
+  });
+  assert.deepEqual(core.inventoryCheck({
+    capacity: 14,
+    status: { num_bikes_available: 0, num_docks_available: 14 }
+  }), { state: "unknown", inventoryTotal: null });
+});
+
+test("cluster summary uses the latest selected day and excludes unknown values", function () {
+  const summary = core.latestClusterSummary([
+    { window_start: "2024-03-19", cluster_id: 0, features: { net_arrivals: 100 } },
+    { window_start: "2024-03-20", cluster_id: 1, features: { net_arrivals: 4, casual_share: null } },
+    { window_start: "2024-03-20", cluster_id: 1, features: { net_arrivals: -2, casual_share: 0.4 } },
+    { window_start: "2024-03-20", cluster_id: 0, features: { net_arrivals: 0 } }
+  ]);
+  assert.equal(summary.date, "2024-03-20");
+  assert.deepEqual(summary.clusters.map(function (cluster) { return cluster.cluster_id; }), [0, 1]);
+  assert.equal(summary.clusters[1].stations, 2);
+  assert.equal(summary.clusters[1].averages.net_arrivals, 1);
+  assert.equal(summary.clusters[1].averages.casual_share, 0.4);
+  assert.equal(summary.clusters[0].averages.casual_share, null);
+  assert.deepEqual(core.latestClusterSummary([]), { date: null, clusters: [] });
+});
+
 test("dashboard shell asset URLs resolve through the Node-RED allowlist", function () {
   const dashboard = path.join(__dirname, "..");
   const html = fs.readFileSync(path.join(dashboard, "public", "index.html"), "utf8");
@@ -78,4 +146,17 @@ test("station map includes the Stage 2 open-trip snapshot", function () {
   assert.match(app, /snapshot\.active_trips/);
   assert.match(app, /Open trips reflect Stage 2 MQTT events received so far/);
   assert.match(app, /As viagens abertas refletem os eventos MQTT da Fase 2/);
+});
+
+test("station map exposes rendered freshness and inventory diagnostics", function () {
+  const dashboard = path.join(__dirname, "..");
+  const html = fs.readFileSync(path.join(dashboard, "public", "index.html"), "utf8");
+  const app = fs.readFileSync(path.join(dashboard, "public", "app.js"), "utf8");
+  assert.match(html, /id="station-diagnostics-summary"/);
+  assert.match(html, /id="station-diagnostics"/);
+  assert.match(html, /data-i18n="freshnessColumn"/);
+  assert.match(html, /data-i18n="inventoryCheckColumn"/);
+  assert.match(app, /renderStationDiagnostics\(snapshot\.stations\)/);
+  assert.match(app, /status\.stale_policy_seconds/);
+  assert.match(app, /Core\.inventoryCheck\(station\)/);
 });
