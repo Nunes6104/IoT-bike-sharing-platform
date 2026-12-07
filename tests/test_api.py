@@ -43,7 +43,7 @@ class AnalyticsApiTests(unittest.TestCase):
                     validation_reason TEXT
                 )
             """))
-            connection.execute(text("CREATE TABLE replay_sessions (session_id TEXT PRIMARY KEY)"))
+            connection.execute(text("CREATE TABLE replay_sessions (session_id TEXT PRIMARY KEY, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"))
             connection.execute(text("""
                 CREATE TABLE replay_trip_snapshots (
                     snapshot_id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
@@ -121,6 +121,31 @@ class AnalyticsApiTests(unittest.TestCase):
             "latest_online_timestamp": None,
         })
 
+    def test_api_rejects_non_read_methods_and_reads_do_not_write(self):
+        def counts():
+            with self.engine.connect() as connection:
+                return [
+                    connection.execute(text(f"SELECT COUNT(*) FROM {table}")).scalar_one()
+                    for table in ("events", "online_events", "replay_sessions")
+                ]
+
+        before = counts()
+        for method in ("POST", "PUT", "DELETE"):
+            with self.subTest(method=method):
+                connection = HTTPConnection("127.0.0.1", self.server.server_port)
+                connection.request(method, "/api/analytics", headers={
+                    "Authorization": "Bearer test-token", "Content-Length": "0",
+                })
+                response = connection.getresponse()
+                response.read()
+                connection.close()
+                self.assertIn(response.status, (405, 501))
+        for path in ("/api/stations/latest",
+                     "/api/analytics?start=2024-03-20T00%3A00%3A00-04%3A00"
+                     "&end=2024-03-21T00%3A00%3A00-04%3A00"):
+            self.assertEqual(self.request(path, "test-token")[0], 200)
+        self.assertEqual(counts(), before)
+
     def test_latest_station_snapshot_requires_authentication_and_rejects_query(self):
         status, payload = self.request("/api/stations/latest")
         self.assertEqual(status, 401)
@@ -142,7 +167,7 @@ class AnalyticsApiTests(unittest.TestCase):
         session_id = "11111111-1111-4111-8111-111111111111"
         with self.engine.begin() as connection:
             connection.execute(
-                text("INSERT INTO replay_sessions VALUES (:session)"),
+                text("INSERT INTO replay_sessions (session_id) VALUES (:session)"),
                 {"session": session_id},
             )
         base = (

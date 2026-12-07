@@ -104,13 +104,26 @@
     return { date: date, clusters: clusters };
   }
 
+  // Read-only refresh cadence; matches the publisher's default 2-second batch rhythm.
+  const POLL_INTERVALS_MS = { analytics: 2000, map: 2000, profiles: 30000 };
+
+  function pollIntervalMs(page) {
+    if (!Object.prototype.hasOwnProperty.call(POLL_INTERVALS_MS, page)) {
+      throw new Error("Unknown dashboard page.");
+    }
+    return POLL_INTERVALS_MS[page];
+  }
+
   const api = {
     parseDateTime: parseDateTime,
     minimumEnd: minimumEnd,
     formatTimestamp: formatTimestamp,
     formatBucket: formatBucket,
     inventoryCheck: inventoryCheck,
-    latestClusterSummary: latestClusterSummary
+    latestClusterSummary: latestClusterSummary,
+    pollIntervalMs: pollIntervalMs,
+    // Server-resolved selector that follows the most recently created replay session.
+    LATEST_SESSION: "latest"
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (root) root.BikeDashboardCore = api;

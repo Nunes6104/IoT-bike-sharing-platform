@@ -6,7 +6,7 @@ Docker Compose project for the supplied Jersey City and Hoboken bike-share datas
 
 - Loads station reference data and Stage 1 JSONL events into MySQL.
 - Keeps Stage 1 as an immutable offline baseline and stores Stage 2 MQTT events separately with duplicate protection and quarantine for rejected payloads.
-- Replays Stage 2 JSONL events through MQTT with configurable timing and an acknowledgment-based checkpoint.
+- Replays Stage 2 JSONL events through MQTT in sequential batches (10 records every 2 seconds by default) with an acknowledgment-based checkpoint.
 - Serves a date-filtered dashboard with trip, energy, fare, duration, time-of-day, and station-demand charts and detailed tables.
 - Shows a station availability map with the latest committed status reports and unknown status for stations without observations.
 - Shows per-station report freshness and compares observed bikes, disabled bikes, docks, and disabled docks with reference capacity. Missing fields remain unknown; stale reports and inventory/capacity differences are called out explicitly.
@@ -61,11 +61,11 @@ MQTT topics use the configured group, for example `idc/fcXX/status/<station_id>`
 
 The Node-RED page is at **https://localhost:1880/bike-sharing**. The editor and HTTP flows require basic authentication (`admin`); the generated password is in `.local/dashboard/admin.password`. The browser must trust `.local/certs/ca.crt` to avoid a certificate warning.
 
-The station map is available at **https://localhost:1880/bike-sharing/map**. Analytics and map pages refresh sequentially every five seconds while active, pause while the browser tab is hidden, retain the last successful view on failures, and retry transient errors. English and Portuguese (Portugal) labels are available without a page reload. Analytics filters allow dates in March 2024 only; displayed results use `dd/mm/yyyy hh:mm` and the source UTC−04:00 offset, while native date/time filter formatting depends on the browser.
+The station map is available at **https://localhost:1880/bike-sharing/map**. Analytics and map pages refresh sequentially every 2 seconds while active, pause while the browser tab is hidden, retain the last successful view on failures, and retry transient errors. English and Portuguese (Portugal) labels are available without a page reload. Analytics filters allow dates in March 2024 only; displayed results use `dd/mm/yyyy hh:mm` and the source UTC−04:00 offset, while native date/time filter formatting depends on the browser.
 
 Station profiles are available at **https://localhost:1880/bike-sharing/profiles**. They refresh every 30 seconds and use the selected date range by local calendar day. The dedicated ML service refreshes persisted profiles every `ML_REFRESH_SECONDS` (default 60 seconds); it trains only after the full supplied Stage 1 import is verified. If the Stage 2 replay is still running, the service updates the affected daily profiles on its next refresh.
 
-After changing processor, ML, or dashboard code, run `docker compose up -d --build --wait processor ml-processor dashboard` to replace outdated images. Port 8765 is not a project service. The dashboard reads committed data from the processor and database, not directly from Mosquitto; Stage 2 MQTT messages appear only when the replay publisher is running or has already published them.
+After changing processor, ML, or dashboard code, run `docker compose up -d --build --wait processor ml-processor dashboard` to replace outdated images. Port 8765 is not a project service. The dashboard reads committed data from the processor and database, not directly from Mosquitto; Stage 2 MQTT messages appear only when the replay publisher is running or has already published them. The publisher starts with `docker compose up` and replays from line 1 as a new session each time; see [Replay Stage 2](#replay-stage-2).
 
 Leaflet JavaScript/CSS assets are installed from the pinned `dashboard/package-lock.json` during the dashboard image build and served locally. Street tiles come from OpenStreetMap over HTTPS with visible attribution. Using the tile service requires internet and reveals the browser IP and viewed map area to that provider; the dashboard sends no application data or credentials to it. If tiles are unavailable, station locations and the accessible station list remain available.
 
@@ -84,41 +84,64 @@ The loader uses the mounted database password and CA certificate. It stores vali
 
 ## Replay Stage 2
 
-Set `REPLAY_SPEED` in `.env` (for example `600`) and run:
+The publisher simulates near-real-time delivery. It sends the online file in its original order, in batches of `REPLAY_BATCH_SIZE` records (default `10`), with batch starts `REPLAY_BATCH_INTERVAL_SECONDS` apart (default `2`). Payloads and their `timestamp` values are sent unchanged. The historical source time (20–22 March 2024, UTC−04:00) is therefore separate from the accelerated wall-clock simulation rhythm. Source intervals no longer control pacing. This deliberately replaces the original-interval replay described in the project brief. A full replay of about 19,900 events takes roughly 66 minutes with the defaults. If broker acknowledgements are slow, the next batch is delayed; missed batches are not sent in a burst.
+
+The publisher is a normal Compose service. Every time it starts, it replays Stage 2 from line 1 as a **new replay session** (`REPLAY_NEW_SESSION=true`, the default). This happens on `docker compose up -d`, and also on `docker compose restart processor` or any other Compose restart of the processor, which restarts the publisher too. Nothing is deleted: earlier sessions and the combined Stage 2 data remain stored. The dashboard follows the newest session by default, so the counts start near zero and grow:
 
 ```powershell
-docker compose --profile replay run --build --rm publisher
+docker compose up -d --build
+# Replay again from zero later without restarting everything else:
+docker compose restart publisher
 ```
 
-The publisher preserves the source inter-message intervals divided by the speed multiplier. Its persistent checkpoint advances in batches of 100 only after QoS 1 broker acknowledgments (and is saved at end of file); after a crash, up to 99 acknowledged events can be replayed. This does not confirm that the processor has finished storing every message. The broker keeps queued QoS 1 messages for the persistent processor session, and ingestion remains idempotent because MQTT can redeliver. Wait for the subscriber to drain its queue and verify database counts before relying on the final aggregates. A completed checkpoint prevents an accidental second full replay. To intentionally reset the checkpoint and replay from the beginning:
+The publisher exits normally at end of file and is not restarted automatically (`restart: "no"`). The next start begins a new session. Each start leaves a small session checkpoint file in the `publisher_checkpoint` volume.
+
+To use the single persistent checkpoint instead, which resumes where it stopped and does not repeat a completed replay, set `REPLAY_NEW_SESSION=false` in `.env` or run:
 
 ```powershell
-docker compose --profile replay run --rm --entrypoint python publisher -m publisher --reset
+docker compose run --build --rm -e REPLAY_NEW_SESSION=false publisher
 ```
 
-Changing the dataset, group, or replay speed invalidates an existing checkpoint and requires an explicit reset.
+Check progress:
+
+- In the publisher output (`docker compose logs -f publisher`), the first line names the new session. Each batch then logs `Batch acknowledged by broker: lines a-b of N, seq x-y, source time …`. At end of file it logs `End of file reached; the replay does not restart automatically` and exits with code 0.
+- In `docker compose logs -f processor`, look for accepted or stored MQTT events.
+- On the dashboard at https://localhost:1880/bike-sharing, the **Analytics** replay progress cards show the stored online count, latest committed sequence, and historical time. Both increase as batches are persisted.
+- On the **Station map** at https://localhost:1880/bike-sharing/map, the latest committed station reports and active trips are shown.
+
+Both pages query the API every 2 seconds. Opening or refreshing a page only reads data that the processor has already stored in `online_events`; it never starts, accelerates, or restarts the publisher.
+
+Each batch is fully validated before any of it is published. Its persistent checkpoint advances only after every message in the batch has a QoS 1 broker acknowledgement. After a crash or failed acknowledgement, at most one batch (10 events by default) can be re-sent on the next run, and the processor's idempotent event keys prevent duplicates. A broker acknowledgement does not confirm that the processor has finished storing every message. The broker keeps queued QoS 1 messages for the persistent processor session, and ingestion remains idempotent because MQTT can redeliver. Wait for the subscriber to drain its queue and verify database counts before relying on the final aggregates. A completed checkpoint prevents an accidental second full replay with the persistent checkpoint. To intentionally reset that checkpoint and replay from the beginning:
+
+```powershell
+docker compose run --rm -e REPLAY_NEW_SESSION=false publisher python -m publisher --reset
+```
+
+Changing the dataset or group invalidates an existing checkpoint and requires an explicit reset. Batch size and interval can be changed between runs without a reset. Checkpoints from the previous speed-based publisher are migrated automatically.
+
+Only one publisher can replay a given checkpoint at a time. Automatic sessions also hold the main checkpoint lock. As a result, two automatic or default replays never publish at the same time. A second instance, for example another `docker compose run` sharing the volume, exits with code 3 without publishing. The OS releases the lock if the process crashes. Explicit `--session <uuid>` runs are only locked against the same session.
 
 Stage 2 is stored separately from Stage 1. After applying migration 004 to an existing installation, legacy Stage 2 rows remain in `events` for audit but are ignored by current dashboards and ML profiles. Repopulating the separate MQTT stream may require intentionally resetting the publisher checkpoint as shown above; confirm this is wanted first.
 
-As the publisher replays the dataset, analytics and the station map refresh every five seconds; the profile page refreshes every 30 seconds, and the ML service recomputes the current Stage 2 profiles every 60 seconds by default. Stage 1 events and model training remain unchanged.
+As the publisher replays the dataset, analytics and the station map refresh every 2 seconds; the profile page refreshes every 30 seconds, and the ML service recomputes the current Stage 2 profiles every 60 seconds by default. Stage 1 events and model training remain unchanged.
 
 On the Analytics page, select the offline, online, or combined range from the table above. The default covers both. The replay progress cards show all stored Stage 1 events and the Stage 2 events in the selected replay scope, plus its highest committed sequence and historical source time, regardless of the date filter. During a new replay, an increasing online count or sequence demonstrates new session commits, not present-day activity. Duplicate deliveries within a session do not increase the count. An unchanged value does not establish whether the publisher is running: it may be waiting, finished, disconnected, or replaying duplicates. Trips are counted when their `trip_ended` event is committed and grouped by their start time; therefore not every MQTT event changes the completed-trip charts. The map shows the latest committed reports independently of date filters. Check `docker compose logs processor` and publisher output when progress does not change.
 
 ### Replay sessions without removing existing data
 
-To observe another replay when Stage 2 has already been stored, generate a new session identifier and start the publisher in a separate PowerShell terminal:
+Automatic sessions are created on each publisher start, as described above. To choose the identifier yourself, for example to resume an interrupted session, start the publisher in a separate PowerShell terminal:
 
 ```powershell
 $sessionId = [guid]::NewGuid().ToString()
 Write-Host "Replay session: $sessionId"
-docker compose --profile replay run --build --rm publisher python -m publisher --session $sessionId
+docker compose run --build --rm -e REPLAY_NEW_SESSION=false publisher python -m publisher --session $sessionId
 ```
 
-The session becomes selectable on the dashboard after its first event is committed. Choose its UUID under **Replay session** on Analytics or Station map. Those pages combine the offline baseline with only the events received for that session; their counts and map then change as it progresses. The default **All stored online events** retains the existing combined view. The ML profiles page remains global and does not follow the session selection.
+A session becomes visible on the dashboard after its first event is committed. **Replay session** on Analytics and Station map defaults to **Latest replay session (automatic)**. This follows the most recently created session, and its UUID is shown in the option. Before any session exists, it falls back to all stored online events. Selecting a specific UUID pins that session. **All stored online events** shows the combined Stage 2 view. These pages combine the offline baseline with only the selected session's events, so their counts and map change as it progresses. Right after a new publisher start, the previous session is shown until the new session's first batch is stored (a few seconds). The ML profiles page remains global and does not follow the session selection.
 
-Session replays also publish historical active-trip snapshots about every two wall-clock seconds on `idc/fcXX/trips/active`; the processor stores each snapshot separately. The map displays the latest snapshot for the selected session and refreshes every five seconds. Only starts seen in the online file can appear; trips that began before it are unknown. Existing installations must add the new topic permissions to their broker ACL as described in the [Mosquitto setup](mosquitto/README.md#local-setup) before starting a new session.
+Session replays also publish a historical active-trip snapshot after each acknowledged batch (about every 2 wall-clock seconds) on `idc/fcXX/trips/active`; the processor stores each snapshot separately. The map displays the latest snapshot for the selected session and refreshes every 2 seconds. Only starts seen in the online file can appear; trips that began before it are unknown. Existing installations must add the new topic permissions to their broker ACL as described in the [Mosquitto setup](mosquitto/README.md#local-setup) before starting a new session.
 
-Each session uses its own checkpoint and associates accepted MQTT deliveries with the original Stage 2 events without duplicating them. To resume an interrupted session, run the same command with the same UUID and replay speed. A new UUID starts a new session; neither operation resets an existing checkpoint or deletes data. This session-aware publisher sends an envelope containing the unmodified source JSON; older non-session publishers remain supported.
+Each session uses its own checkpoint and associates accepted MQTT deliveries with the original Stage 2 events without duplicating them. To resume an interrupted session, run the same command with the same UUID. A new UUID starts a new session; neither operation resets an existing checkpoint or deletes data. This session-aware publisher sends an envelope containing the unmodified source JSON; older non-session publishers remain supported.
 
 ## Tests and operations
 

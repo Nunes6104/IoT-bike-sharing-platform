@@ -43,7 +43,7 @@ class StationSnapshotTests(unittest.TestCase):
                     validation_reason TEXT
                 )
             """))
-            connection.execute(text("CREATE TABLE replay_sessions (session_id TEXT PRIMARY KEY)"))
+            connection.execute(text("CREATE TABLE replay_sessions (session_id TEXT PRIMARY KEY, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"))
             connection.execute(text("""
                 CREATE TABLE replay_session_events (
                     session_id TEXT NOT NULL, seq INTEGER NOT NULL,
@@ -93,7 +93,7 @@ class StationSnapshotTests(unittest.TestCase):
             "source_timestamp": trip["ts"], "active_trips": [trip],
         }
         with self.engine.begin() as connection:
-            connection.execute(text("INSERT INTO replay_sessions VALUES (:id)"), {"id": session})
+            connection.execute(text("INSERT INTO replay_sessions (session_id) VALUES (:id)"), {"id": session})
         payload = json.dumps(snapshot).encode()
         self.assertEqual(store_snapshot(self.engine, {"JC001"}, payload), "stored")
         self.assertEqual(store_snapshot(self.engine, {"JC001"}, payload), "duplicate")
@@ -274,12 +274,15 @@ class StationSnapshotTests(unittest.TestCase):
         self.insert_trip_event(53727, "trip_started", "selected", "2024-03-20T00:02:00-04:00")
         self.insert_trip_event(53728, "trip_started", "other", "2024-03-21T00:02:00-04:00")
         with self.engine.begin() as connection:
-            connection.execute(text("INSERT INTO replay_sessions VALUES (:session)"), {"session": session_id})
+            connection.execute(text("INSERT INTO replay_sessions (session_id) VALUES (:session)"), {"session": session_id})
             for seq in (53725, 53727):
                 connection.execute(text("INSERT INTO replay_session_events VALUES (:session, :seq)"), {"session": session_id, "seq": seq})
         snapshot = StationSnapshotService(self.engine).latest(session_id)
         self.assertEqual(snapshot["stations"][0]["status"]["seq"], 53725)
         self.assertEqual([trip["ride_id"] for trip in snapshot["active_trips"]], ["selected"])
+        latest = StationSnapshotService(self.engine).latest("latest")
+        self.assertEqual(latest["replay_session_id"], session_id)
+        self.assertEqual(latest["stations"][0]["status"]["seq"], 53725)
 
 
 if __name__ == "__main__":

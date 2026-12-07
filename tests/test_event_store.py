@@ -39,7 +39,7 @@ class EventStoreTests(unittest.TestCase):
                 )
             """))
             connection.execute(text("""
-                CREATE TABLE replay_sessions (session_id TEXT PRIMARY KEY)
+                CREATE TABLE replay_sessions (session_id TEXT PRIMARY KEY, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)
             """))
             connection.execute(text("""
                 CREATE TABLE replay_session_events (

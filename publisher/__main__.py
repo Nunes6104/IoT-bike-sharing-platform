@@ -1,12 +1,22 @@
 """Replay the online Stage 2 event file to Mosquitto."""
 
 import argparse
+import contextlib
 import logging
 import os
 import sys
+import uuid
 from pathlib import Path
 
-from publisher.replay import DEFAULT_CHECKPOINT, create_mqtt_publisher, replay_file
+from publisher.replay import (
+    DEFAULT_BATCH_INTERVAL_SECONDS,
+    DEFAULT_BATCH_SIZE,
+    DEFAULT_CHECKPOINT,
+    ReplayAlreadyRunningError,
+    create_mqtt_publisher,
+    replay_file,
+    replay_lock,
+)
 from processor.replay_session import validate_session_id
 
 
@@ -30,7 +40,20 @@ def main() -> int:
         )),
     )
     parser.add_argument("--group", default=os.environ.get("GROUP_NUMBER"))
-    parser.add_argument("--speed", type=float, default=float(os.environ.get("REPLAY_SPEED", "1")))
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=int(os.environ.get("REPLAY_BATCH_SIZE", str(DEFAULT_BATCH_SIZE))),
+        help="events published per batch (simulation rhythm, default 10)",
+    )
+    parser.add_argument(
+        "--batch-interval",
+        type=float,
+        default=float(os.environ.get(
+            "REPLAY_BATCH_INTERVAL_SECONDS", str(DEFAULT_BATCH_INTERVAL_SECONDS)
+        )),
+        help="wall-clock seconds between batch starts (default 2)",
+    )
     parser.add_argument(
         "--checkpoint",
         type=Path,
@@ -38,6 +61,12 @@ def main() -> int:
     )
     parser.add_argument("--reset", action="store_true", help="start from line 1 and replace checkpoint")
     parser.add_argument("--session", help="canonical UUID for a separate replay session")
+    parser.add_argument(
+        "--new-session",
+        action="store_true",
+        default=os.environ.get("REPLAY_NEW_SESSION", "").strip().lower() in ("1", "true", "yes"),
+        help="start a fresh session with a generated UUID from line 1 (env REPLAY_NEW_SESSION)",
+    )
     parser.add_argument("--host", default=os.environ.get("MQTT_HOST", "mosquitto"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("MQTT_PORT", "1883")))
     parser.add_argument("--username", default=os.environ.get("MQTT_USERNAME", "publisher"))
@@ -62,35 +91,51 @@ def main() -> int:
         parser.error("event data and station reference files must exist")
     if not args.ca_cert.is_file():
         parser.error("a trusted MQTT CA certificate is required")
+    if args.batch_size < 1 or not args.batch_interval > 0:
+        parser.error("batch size and batch interval must be positive")
+    if args.new_session:
+        if args.session:
+            parser.error("--session and --new-session are mutually exclusive")
+        args.session = str(uuid.uuid4())
+        logging.info("New replay session %s: replaying Stage 2 from line 1", args.session)
 
     publisher = None
     try:
-        if args.session:
-            validate_session_id(args.session)
-            args.checkpoint = args.checkpoint.with_name(
-                f"{args.checkpoint.stem}.{args.session}{args.checkpoint.suffix}"
+        with contextlib.ExitStack() as stack:
+            if args.new_session:
+                # Automatic sessions also share the main stream lock, so restarts cannot
+                # leave two automatic or default replays publishing at the same time.
+                stack.enter_context(replay_lock(args.checkpoint))
+            if args.session:
+                validate_session_id(args.session)
+                args.checkpoint = args.checkpoint.with_name(
+                    f"{args.checkpoint.stem}.{args.session}{args.checkpoint.suffix}"
+                )
+            password_path = Path(os.environ.get("MQTT_PASSWORD_FILE", args.password_file))
+            password = password_path.read_text(encoding="utf-8").strip()
+            if not password:
+                raise ValueError(f"MQTT password file is empty: {args.password_file}")
+            publish_and_wait, publisher = create_mqtt_publisher(
+                args.host, args.port, args.username, password, args.ca_cert
             )
-        password_path = Path(os.environ.get("MQTT_PASSWORD_FILE", args.password_file))
-        password = password_path.read_text(encoding="utf-8").strip()
-        if not password:
-            raise ValueError(f"MQTT password file is empty: {args.password_file}")
-        publish_and_wait, publisher = create_mqtt_publisher(
-            args.host, args.port, args.username, password, args.ca_cert
-        )
-        count = replay_file(
-            args.data,
-            args.stations,
-            args.group,
-            args.speed,
-            args.checkpoint,
-            publish_and_wait,
-            reset=args.reset,
-            session_id=args.session,
-            snapshot_interval=2.0 if args.session else None,
-        )
+            count = replay_file(
+                args.data,
+                args.stations,
+                args.group,
+                args.checkpoint,
+                publish_and_wait,
+                batch_size=args.batch_size,
+                batch_interval=args.batch_interval,
+                reset=args.reset,
+                session_id=args.session,
+                active_snapshots=bool(args.session),
+            )
         logging.info("Replay finished; acknowledged %d newly published messages", count)
         return 0
-    except (OSError, ValueError, ConnectionError, TimeoutError) as exc:
+    except ReplayAlreadyRunningError as exc:
+        logging.error("Replay not started: %s", exc)
+        return 3
+    except (OSError, ValueError, ConnectionError, TimeoutError, RuntimeError) as exc:
         logging.error("Replay failed: %s", exc)
         return 2
     finally:

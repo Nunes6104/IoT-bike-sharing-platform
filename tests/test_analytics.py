@@ -35,7 +35,7 @@ class AnalyticsTests(unittest.TestCase):
                     validation_status TEXT NOT NULL
                 )
             """))
-            connection.execute(text("CREATE TABLE replay_sessions (session_id TEXT PRIMARY KEY)"))
+            connection.execute(text("CREATE TABLE replay_sessions (session_id TEXT PRIMARY KEY, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"))
             connection.execute(text("""
                 CREATE TABLE replay_session_events (
                     session_id TEXT NOT NULL, seq INTEGER NOT NULL,
@@ -208,7 +208,7 @@ class AnalyticsTests(unittest.TestCase):
     def test_selected_session_excludes_other_online_events(self):
         session_id = "11111111-1111-4111-8111-111111111111"
         with self.engine.begin() as connection:
-            connection.execute(text("INSERT INTO replay_sessions VALUES (:session)"), {"session": session_id})
+            connection.execute(text("INSERT INTO replay_sessions (session_id) VALUES (:session)"), {"session": session_id})
             self._insert_event(connection, STAGE2_SEQUENCE_START, self._trip("session-trip", "2024-03-20T08:00:00-04:00"), table="online_events")
             self._insert_event(connection, STAGE2_SEQUENCE_START + 1, self._trip("other-trip", "2024-03-20T09:00:00-04:00"), table="online_events")
             connection.execute(text("INSERT INTO replay_session_events VALUES (:session, :seq)"), {"session": session_id, "seq": STAGE2_SEQUENCE_START})
@@ -219,6 +219,34 @@ class AnalyticsTests(unittest.TestCase):
         self.assertEqual(result["replay_sessions"], [session_id])
         with self.assertRaises(ValueError):
             service.summarize("2024-03-20T00:00:00-04:00", "2024-03-21T00:00:00-04:00", session_id="bad")
+
+    def test_latest_session_follows_newest_session_from_zero(self):
+        service = AnalyticsService(self.engine)
+        day = ("2024-03-20T00:00:00-04:00", "2024-03-21T00:00:00-04:00")
+        older = "11111111-1111-4111-8111-111111111111"
+        newer = "22222222-2222-4222-8222-222222222222"
+        empty = service.summarize(*day, session_id="latest")
+        self.assertIsNone(empty["replay_session_id"])
+        with self.engine.begin() as connection:
+            self._insert_event(connection, STAGE2_SEQUENCE_START, self._trip("a", "2024-03-20T08:00:00-04:00"), table="online_events")
+            self._insert_event(connection, STAGE2_SEQUENCE_START + 1, self._trip("b", "2024-03-20T09:00:00-04:00"), table="online_events")
+            connection.execute(
+                text("INSERT INTO replay_sessions (session_id, created_at) VALUES (:s, '2026-12-07 09:00:00')"),
+                {"s": older},
+            )
+            for seq in (STAGE2_SEQUENCE_START, STAGE2_SEQUENCE_START + 1):
+                connection.execute(text("INSERT INTO replay_session_events VALUES (:s, :seq)"), {"s": older, "seq": seq})
+            # A newer session with its first persisted delivery only.
+            connection.execute(
+                text("INSERT INTO replay_sessions (session_id, created_at) VALUES (:s, '2026-12-07 10:00:00')"),
+                {"s": newer},
+            )
+            connection.execute(text("INSERT INTO replay_session_events VALUES (:s, :seq)"), {"s": newer, "seq": STAGE2_SEQUENCE_START})
+        result = service.summarize(*day, session_id="latest")
+        self.assertEqual(result["replay_session_id"], newer)
+        self.assertEqual(result["replay_sessions"], [newer, older])
+        self.assertEqual(result["streams"]["online_events"], 1)
+        self.assertEqual(service.summarize(*day)["streams"]["online_events"], 2)
 
 
 if __name__ == "__main__":

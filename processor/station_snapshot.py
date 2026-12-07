@@ -186,7 +186,7 @@ class StationSnapshotService:
         with self.engine.connect() as connection:
             if self.engine.dialect.name == "mysql":
                 connection.execute(text("SET SESSION time_zone='+00:00'"))
-            sessions = available_sessions(connection, session_id)
+            sessions, session_id = available_sessions(connection, session_id)
             online_filter = session_filter(session_id, "e")
             station_id_expression = (
                 "JSON_UNQUOTE(JSON_EXTRACT(e.payload, '$.station_id'))"

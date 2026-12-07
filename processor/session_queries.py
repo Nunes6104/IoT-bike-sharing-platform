@@ -6,15 +6,27 @@ from sqlalchemy.engine import Connection
 from processor.replay_session import validate_session_id
 
 
-def available_sessions(connection: Connection, session_id: str | None) -> list[str]:
-    sessions = connection.execute(
-        text("SELECT session_id FROM replay_sessions ORDER BY session_id")
-    ).scalars().all()
+LATEST_SESSION = "latest"
+
+
+def available_sessions(
+    connection: Connection, session_id: str | None
+) -> tuple[list[str], str | None]:
+    """Return sessions (newest first) and the resolved session to filter by.
+
+    ``session_id == "latest"`` follows the most recently created session, or
+    no session filter when none exists yet.
+    """
+    sessions = list(connection.execute(
+        text("SELECT session_id FROM replay_sessions ORDER BY created_at DESC, session_id DESC")
+    ).scalars().all())
+    if session_id == LATEST_SESSION:
+        return sessions, sessions[0] if sessions else None
     if session_id is not None:
         validate_session_id(session_id)
         if session_id not in sessions:
             raise ValueError("replay session not found")
-    return list(sessions)
+    return sessions, session_id
 
 
 def session_filter(session_id: str | None, alias: str) -> str:

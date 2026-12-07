@@ -13,7 +13,7 @@ This folder contains unit and local integration tests for data validation, inges
 - Latest station snapshot ordering, warning retention, missing reports/coordinates, and API authentication/query validation.
 - Stage 1 completion-marker invalidation after changed/added station references, safe no-op reference upserts, and subprocess crash/retry recovery across a committed loader batch.
 - Stage 2 active-trip snapshots, including matched starts/ends, historical Stage 1 starts, and rejected end events.
-- MQTT topic routing, replay interval scaling, checkpoint resume, and failed publish handling.
+- MQTT topic routing, batch pacing (10 events every 2 s with a fake clock), single-instance lock, batch-boundary checkpoint resume, failed publish handling, and online views reflecting only persisted events.
 - Station/day feature windows, trip de-duplication, missing energy/occupancy, clustering model persistence/prediction, explainable flags, and authenticated ML API range/evolution behavior.
 - The dataset-backed SQLite loader integration test (discovered by `unittest`).
 

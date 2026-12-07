@@ -87,7 +87,7 @@ class AnalyticsService:
         with self.engine.connect() as connection:
             if self.engine.dialect.name == "mysql":
                 connection.execute(text("SET SESSION time_zone='+00:00'"))
-            sessions = available_sessions(connection, session_id)
+            sessions, session_id = available_sessions(connection, session_id)
             online_filter = session_filter(session_id, "e")
             online_params = {"session_id": session_id}
             offline_count = connection.execute(

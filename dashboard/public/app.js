@@ -6,6 +6,7 @@
     en: {
       eyebrow: "Jersey City & Hoboken", title: "Bike-sharing operations", languageLabel: "Language",
       replaySessionLabel: "Replay session", allSessions: "All stored online events",
+      latestSession: "Latest replay session (automatic)", latestSessionResolved: "Latest replay session (automatic): {id}",
       navAria: "Dashboard pages", summaryAria: "Period summary", stationMapAria: "Map of bike stations",
       profileSummaryAria: "Profile model summary", activeTripsSummaryAria: "Active trip summary",
       analyticsNav: "Analytics", mapNav: "Station map", profilesNav: "Station profiles", loading: "Loading dashboard data…",
@@ -56,7 +57,7 @@
       inventoryUnknown: "Cannot compare: inventory or capacity unavailable",
       activeTripsHeading: "Active trips in the Stage 2 stream",
       activeTripsNote: "Open trips reflect Stage 2 MQTT events received so far. A trip is open when its latest event is a start without a matching end. Times are historical replay times, not present-day riders; incomplete source records can remain open.",
-      activeTripsPublisherSource: "Publisher snapshot through sequence {seq}, historical time {time}. Publisher state may differ from accepted events; snapshots are sent approximately every 2 seconds during replay.",
+      activeTripsPublisherSource: "Publisher snapshot through sequence {seq}, historical time {time}. Publisher state may differ from accepted events; snapshots are sent after each acknowledged replay batch (approximately every 2 seconds).",
       activeTripsEventSource: "Calculated from stored events; no publisher snapshot is selected or available.",
       activeTripsEmpty: "No unmatched Stage 2 trip starts.",
       activeTripsCaption: "Open Stage 2 trips, ordered by most recently received start.",
@@ -125,6 +126,7 @@
     "pt-PT": {
       eyebrow: "Jersey City e Hoboken", title: "Operações de bicicletas partilhadas", languageLabel: "Idioma",
       replaySessionLabel: "Sessão de reprodução", allSessions: "Todos os eventos online guardados",
+      latestSession: "Sessão mais recente (automática)", latestSessionResolved: "Sessão mais recente (automática): {id}",
       navAria: "Páginas do painel", summaryAria: "Resumo do período", stationMapAria: "Mapa das estações de bicicletas",
       profileSummaryAria: "Resumo do modelo de perfis",
       analyticsNav: "Análise", mapNav: "Mapa das estações", profilesNav: "Perfis das estações", loading: "A carregar dados do painel…",
@@ -176,7 +178,7 @@
       inventoryUnknown: "Não é possível comparar: inventário ou capacidade indisponível",
       activeTripsHeading: "Viagens ativas na sequência da Fase 2",
       activeTripsNote: "As viagens abertas refletem os eventos MQTT da Fase 2 recebidos até ao momento. Uma viagem está aberta quando o último evento é uma partida sem chegada correspondente. As horas são da reprodução histórica, não indicam ciclistas atuais; registos incompletos podem permanecer abertos.",
-      activeTripsPublisherSource: "Lista do publisher até à sequência {seq}, hora histórica {time}. O estado do publisher pode diferir dos eventos aceites; as listas são enviadas aproximadamente a cada 2 segundos durante o replay.",
+      activeTripsPublisherSource: "Lista do publisher até à sequência {seq}, hora histórica {time}. O estado do publisher pode diferir dos eventos aceites; as listas são enviadas após cada lote confirmado do replay (aproximadamente a cada 2 segundos).",
       activeTripsEventSource: "Calculado a partir dos eventos guardados; nenhuma lista do publisher está selecionada ou disponível.",
       activeTripsEmpty: "Não existem partidas da Fase 2 sem chegada correspondente.",
       activeTripsCaption: "Viagens abertas da Fase 2, ordenadas pela partida recebida mais recentemente.",
@@ -250,7 +252,7 @@
     page: location.pathname.endsWith("/map") ? "map"
       : location.pathname.endsWith("/profiles") ? "profiles" : "analytics",
     analytics: null, snapshot: null, profiles: null,
-    replaySession: "", replaySessions: [], pendingSession: false,
+    replaySession: Core.LATEST_SESSION, resolvedSession: null, replaySessions: [], pendingSession: false,
     lastAnalyticsAt: null, lastSnapshotAt: null, lastProfilesAt: null,
     timer: null, filterTimer: null, request: null, generation: 0, retries: 0,
     connectionMessage: null, errorMessage: null, errorRetained: false,
@@ -314,10 +316,14 @@
 
   function renderSessionOptions() {
     const select = $("replay-session");
+    const latest = document.createElement("option");
+    latest.value = Core.LATEST_SESSION;
+    latest.textContent = state.replaySession === Core.LATEST_SESSION && state.resolvedSession
+      ? t("latestSessionResolved", { id: state.resolvedSession }) : t("latestSession");
     const all = document.createElement("option");
     all.value = "";
     all.textContent = t("allSessions");
-    select.replaceChildren(all);
+    select.replaceChildren(latest, all);
     state.replaySessions.forEach(function (session) {
       const option = document.createElement("option");
       option.value = session;
@@ -874,6 +880,7 @@
       const renderStartedAt = performance.now();
       if (state.page !== "profiles") {
         state.replaySessions = result.data.replay_sessions;
+        state.resolvedSession = result.data.replay_session_id || null;
         renderSessionOptions();
         state.pendingSession = false;
         $(state.page === "analytics" ? "analytics-page" : "map-page").hidden = false;
@@ -909,7 +916,7 @@
         }
       };
       renderStatus();
-      const pollInterval = state.page === "profiles" ? 30000 : 5000;
+      const pollInterval = Core.pollIntervalMs(state.page);
       schedulePoll(Math.max(0, pollInterval - (performance.now() - result.responseFinishedAt)));
     } catch (error) {
       if (generation !== state.generation || error.name === "AbortError") return;

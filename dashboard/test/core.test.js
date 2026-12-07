@@ -148,6 +148,55 @@ test("station map includes the Stage 2 open-trip snapshot", function () {
   assert.match(app, /As viagens abertas refletem os eventos MQTT da Fase 2/);
 });
 
+test("analytics and map refresh every 2 seconds; profiles every 30 seconds", function () {
+  assert.equal(core.pollIntervalMs("analytics"), 2000);
+  assert.equal(core.pollIntervalMs("map"), 2000);
+  assert.equal(core.pollIntervalMs("profiles"), 30000);
+  assert.throws(function () { core.pollIntervalMs("publisher"); });
+  const app = fs.readFileSync(path.join(__dirname, "..", "public", "app.js"), "utf8");
+  assert.match(app, /Core\.pollIntervalMs\(state\.page\)/);
+});
+
+test("dashboard follows the latest replay session by default", function () {
+  const dashboard = path.join(__dirname, "..");
+  const html = fs.readFileSync(path.join(dashboard, "public", "index.html"), "utf8");
+  const app = fs.readFileSync(path.join(dashboard, "public", "app.js"), "utf8");
+  assert.equal(core.LATEST_SESSION, "latest");
+  assert.match(html, /<select id="replay-session"><option value="latest">/);
+  assert.match(app, /replaySession: Core\.LATEST_SESSION/);
+  assert.match(app, /state\.resolvedSession = result\.data\.replay_session_id/);
+});
+
+test("browser and dashboard flows only read data and cannot control the publisher", function () {
+  const dashboard = path.join(__dirname, "..");
+  const app = fs.readFileSync(path.join(dashboard, "public", "app.js"), "utf8");
+  const flows = JSON.parse(fs.readFileSync(path.join(dashboard, "flows.json"), "utf8"));
+  const fetchCalls = Array.from(app.matchAll(/\bfetch\(/g));
+  assert.equal(fetchCalls.length, 1);
+  assert.doesNotMatch(app, /\bmethod\s*:/);
+  assert.doesNotMatch(app, /new WebSocket|new EventSource|mqtts?:\/\/|wss?:\/\//);
+  const endpoints = flows.filter(function (node) { return node.type === "http in"; });
+  assert.ok(endpoints.length > 0);
+  endpoints.forEach(function (node) {
+    assert.equal(node.method, "get", node.url);
+    assert.doesNotMatch(node.url, /publish|replay/i);
+  });
+  assert.ok(!flows.some(function (node) { return /^mqtt/.test(node.type); }));
+  const proxy = flows.find(function (node) { return node.id === "bikes-api-proxy"; });
+  const forward = new Function("msg", "global", proxy.func);
+  const [request, , notFound] = forward(
+    { req: { path: "/api/analytics", url: "/api/analytics?start=a&end=b" } },
+    { get: function () { return "test-token"; } }
+  );
+  assert.equal(request.method, "GET");
+  const [, , rejected] = forward(
+    { req: { path: "/api/replay/start", url: "/api/replay/start" } },
+    { get: function () { return "test-token"; } }
+  );
+  assert.equal(notFound, null);
+  assert.equal(rejected.statusCode, 404);
+});
+
 test("station map exposes rendered freshness and inventory diagnostics", function () {
   const dashboard = path.join(__dirname, "..");
   const html = fs.readFileSync(path.join(dashboard, "public", "index.html"), "utf8");

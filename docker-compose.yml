@@ -98,11 +98,11 @@ services:
     stop_grace_period: 30s
 
   publisher:
-    profiles: ["replay"]
     build:
       context: .
       dockerfile: publisher/Dockerfile
     init: true
+    # Each start replays Stage 2 from line 1 as a new session; it exits at end of file.
     restart: "no"
     environment:
       GROUP_NUMBER: "${GROUP_NUMBER:?Set GROUP_NUMBER}"
@@ -113,7 +113,9 @@ services:
       MQTT_CA_CERT: /run/bike-certs/ca.crt
       DATA_PATH: /data/stage2_online.jsonl
       STATIONS_PATH: /app/dataset-IdC-2627/stations.json
-      REPLAY_SPEED: "${REPLAY_SPEED:-1}"
+      REPLAY_BATCH_SIZE: "${REPLAY_BATCH_SIZE:-10}"
+      REPLAY_BATCH_INTERVAL_SECONDS: "${REPLAY_BATCH_INTERVAL_SECONDS:-2}"
+      REPLAY_NEW_SESSION: "${REPLAY_NEW_SESSION:-true}"
       REPLAY_CHECKPOINT: /state/stage2.checkpoint.json
     volumes:
       - ./dataset-IdC-2627/stage2_online.jsonl:/data/stage2_online.jsonl:ro
@@ -123,6 +125,7 @@ services:
     depends_on:
       processor:
         condition: service_healthy
+        restart: true
       mosquitto:
         condition: service_healthy
 
