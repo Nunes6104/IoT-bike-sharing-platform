@@ -23,7 +23,7 @@ docker compose up -d --build
 docker compose restart publisher   # replay again from line 1 as a new session
 ```
 
-With `REPLAY_NEW_SESSION=true` (the default, or `--new-session`), every start generates a new session UUID and replays from line 1. That run uses its own checkpoint and also holds the main checkpoint lock. A Compose restart of the processor also restarts the publisher. The container exits at end of file and is not restarted automatically.
+With `REPLAY_NEW_SESSION=true` (the default, or `--new-session`), every start generates a new session UUID and replays from line 1. That run uses its own checkpoint, holds the main checkpoint lock, and deletes checkpoint files of earlier sessions that are not running. With `REPLAY_SINGLE_SESSION=true` (the default), the processor keeps only the newest session's links and snapshots, while stored events are kept. A Compose restart of the processor also restarts the publisher. The container exits at end of file and is not restarted automatically.
 
 The container waits for the processor and broker health checks. Checkpoints are stored in the Compose `publisher_checkpoint` volume. To use the single persistent checkpoint, which resumes and does not repeat a completed replay, or to intentionally replace it and restart from the first line:
 

@@ -86,7 +86,7 @@ The loader uses the mounted database password and CA certificate. It stores vali
 
 The publisher simulates near-real-time delivery. It sends the online file in its original order, in batches of `REPLAY_BATCH_SIZE` records (default `10`), with batch starts `REPLAY_BATCH_INTERVAL_SECONDS` apart (default `2`). Payloads and their `timestamp` values are sent unchanged. The historical source time (20–22 March 2024, UTC−04:00) is therefore separate from the accelerated wall-clock simulation rhythm. Source intervals no longer control pacing. This deliberately replaces the original-interval replay described in the project brief. A full replay of about 19,900 events takes roughly 66 minutes with the defaults. If broker acknowledgements are slow, the next batch is delayed; missed batches are not sent in a burst.
 
-The publisher is a normal Compose service. Every time it starts, it replays Stage 2 from line 1 as a **new replay session** (`REPLAY_NEW_SESSION=true`, the default). This happens on `docker compose up -d`, and also on `docker compose restart processor` or any other Compose restart of the processor, which restarts the publisher too. Nothing is deleted: earlier sessions and the combined Stage 2 data remain stored. The dashboard follows the newest session by default, so the counts start near zero and grow:
+The publisher is a normal Compose service. Every time it starts, it replays Stage 2 from line 1 as a **new replay session** (`REPLAY_NEW_SESSION=true`, the default). This happens on `docker compose up -d`, and also on `docker compose restart processor` or any other Compose restart of the processor, which restarts the publisher too. Only one replay session is kept (`REPLAY_SINGLE_SESSION=true` on the processor, the default). When the first event of a new session is stored, the processor removes the previous sessions' membership rows and active-trip snapshots. This happens in the same transaction, which is about one second after the publisher container starts, because the first batch is sent immediately. The removal is deliberately tied to that first delivery rather than to container start. The publisher has only MQTT credentials and no database access. A publisher that fails to connect or validate also leaves the previous session visible instead of an empty dashboard. The stored Stage 2 events are never deleted, so **All stored online events** keeps the combined data. The dashboard follows the current session by default, so the counts start near zero and grow:
 
 ```powershell
 docker compose up -d --build
@@ -94,7 +94,7 @@ docker compose up -d --build
 docker compose restart publisher
 ```
 
-The publisher exits normally at end of file and is not restarted automatically (`restart: "no"`). The next start begins a new session. Each start leaves a small session checkpoint file in the `publisher_checkpoint` volume.
+The publisher exits normally at end of file and is not restarted automatically (`restart: "no"`). The next start begins a new session and deletes the checkpoint files of earlier sessions that are not running. To keep every session for comparison instead, set `REPLAY_SINGLE_SESSION=false` in `.env` and recreate the processor.
 
 To use the single persistent checkpoint instead, which resumes where it stopped and does not repeat a completed replay, set `REPLAY_NEW_SESSION=false` in `.env` or run:
 
@@ -141,7 +141,7 @@ A session becomes visible on the dashboard after its first event is committed. *
 
 Session replays also publish a historical active-trip snapshot after each acknowledged batch (about every 2 wall-clock seconds) on `idc/fcXX/trips/active`; the processor stores each snapshot separately. The map displays the latest snapshot for the selected session and refreshes every 2 seconds. Only starts seen in the online file can appear; trips that began before it are unknown. Existing installations must add the new topic permissions to their broker ACL as described in the [Mosquitto setup](mosquitto/README.md#local-setup) before starting a new session.
 
-Each session uses its own checkpoint and associates accepted MQTT deliveries with the original Stage 2 events without duplicating them. To resume an interrupted session, run the same command with the same UUID. A new UUID starts a new session; neither operation resets an existing checkpoint or deletes data. This session-aware publisher sends an envelope containing the unmodified source JSON; older non-session publishers remain supported.
+Each session uses its own checkpoint and associates accepted MQTT deliveries with the original Stage 2 events without duplicating them. To resume an interrupted session, run the same command with the same UUID. A new UUID starts a new session. With `REPLAY_SINGLE_SESSION=true`, it also replaces the previous session's links and snapshots, but never the stored events. With `false`, earlier sessions are kept. This session-aware publisher sends an envelope containing the unmodified source JSON; older non-session publishers remain supported.
 
 ## Tests and operations
 

@@ -1,6 +1,7 @@
 """MQTT subscriber that commits or quarantines each event before acknowledging it."""
 
 import logging
+import os
 import ssl
 import threading
 from pathlib import Path
@@ -58,7 +59,12 @@ def run_subscriber(
     if not ca_file.is_file():
         raise ValueError(f"MQTT CA certificate not found: {ca_file}")
 
-    event_store = EventStore(engine, station_ids)
+    event_store = EventStore(
+        engine,
+        station_ids,
+        single_session=os.environ.get("REPLAY_SINGLE_SESSION", "true").strip().lower()
+        in ("1", "true", "yes"),
+    )
     client = mqtt.Client(
         callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
         client_id=f"bike-processor-{group_number}",

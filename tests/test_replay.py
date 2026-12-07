@@ -433,6 +433,20 @@ class PublisherStartupTests(unittest.TestCase):
         connect.assert_not_called()
         replay.assert_not_called()
 
+    def test_new_session_removes_idle_earlier_session_checkpoints_only(self):
+        state = self.checkpoint.parent
+        state.mkdir(parents=True)
+        old = state / "stage2.checkpoint.11111111-1111-4111-8111-111111111111.json"
+        busy = state / "stage2.checkpoint.22222222-2222-4222-8222-222222222222.json"
+        for path in (old, busy, self.checkpoint):
+            path.write_text("{}", encoding="utf-8")
+        with replay_lock(busy):
+            code, _, _ = self.run_main()
+        self.assertEqual(code, 0)
+        self.assertFalse(old.exists())
+        self.assertTrue(busy.exists())
+        self.assertTrue(self.checkpoint.exists())
+
 
 class ReplayToDashboardTests(unittest.TestCase):
     """Online views read only what the processor has persisted, never the publisher."""

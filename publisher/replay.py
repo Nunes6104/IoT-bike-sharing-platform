@@ -95,6 +95,31 @@ def replay_lock(checkpoint_path: Path) -> Iterator[None]:
             _lock_file(handle, False)
 
 
+def remove_session_checkpoints(base_checkpoint: Path, keep_session: str) -> int:
+    """Delete checkpoints of earlier sessions that are not currently replaying.
+
+    Sessions still held by a running publisher are skipped, so this never interrupts them.
+    """
+    removed = 0
+    pattern = f"{base_checkpoint.stem}.*{base_checkpoint.suffix}"
+    for path in base_checkpoint.parent.glob(pattern):
+        session = path.name[len(base_checkpoint.stem) + 1:-len(base_checkpoint.suffix) or None]
+        try:
+            validate_session_id(session)
+        except ValueError:
+            continue
+        if session == keep_session:
+            continue
+        try:
+            with replay_lock(path):
+                path.unlink(missing_ok=True)
+        except ReplayAlreadyRunningError:
+            continue
+        path.with_name(path.name + ".lock").unlink(missing_ok=True)
+        removed += 1
+    return removed
+
+
 def load_checkpoint(
     path: Path,
     file_digest: str,

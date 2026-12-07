@@ -14,6 +14,7 @@ from publisher.replay import (
     DEFAULT_CHECKPOINT,
     ReplayAlreadyRunningError,
     create_mqtt_publisher,
+    remove_session_checkpoints,
     replay_file,
     replay_lock,
 )
@@ -108,9 +109,14 @@ def main() -> int:
                 stack.enter_context(replay_lock(args.checkpoint))
             if args.session:
                 validate_session_id(args.session)
+                base_checkpoint = args.checkpoint
                 args.checkpoint = args.checkpoint.with_name(
                     f"{args.checkpoint.stem}.{args.session}{args.checkpoint.suffix}"
                 )
+                if args.new_session:
+                    removed = remove_session_checkpoints(base_checkpoint, args.session)
+                    if removed:
+                        logging.info("Removed %d earlier session checkpoint(s)", removed)
             password_path = Path(os.environ.get("MQTT_PASSWORD_FILE", args.password_file))
             password = password_path.read_text(encoding="utf-8").strip()
             if not password:

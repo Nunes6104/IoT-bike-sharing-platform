@@ -4,6 +4,7 @@ import base64
 from contextlib import nullcontext
 import hashlib
 import json
+import logging
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +16,8 @@ from sqlalchemy.engine import Connection
 from processor.dataset import STAGE2_SEQUENCE_START
 from processor.replay_session import validate_session_id
 from processor.validation import Issue, parse_json_record, parse_source_timestamp, validate_event
+
+LOGGER = logging.getLogger(__name__)
 
 
 def utc_from_source_time(source_ts: datetime) -> datetime:
@@ -33,9 +36,11 @@ def content_hash(payload: dict[str, Any]) -> str:
 class EventStore:
     """Persist validated events without overwriting an existing sequence."""
 
-    def __init__(self, engine: Engine, station_ids: set[str]):
+    def __init__(self, engine: Engine, station_ids: set[str], *, single_session: bool = False):
         self.engine = engine
         self.station_ids = station_ids
+        # When enabled, a newly seen replay session replaces all earlier sessions.
+        self.single_session = single_session
 
     def load_stations(self, path: Path) -> int:
         """Insert or update station reference payloads."""
@@ -176,11 +181,38 @@ class EventStore:
                         "INSERT INTO replay_session_events (session_id, seq) VALUES (:session_id, :seq) "
                         "ON CONFLICT(session_id, seq) DO NOTHING"
                     )
+                if self.single_session:
+                    self._replace_previous_sessions(connection, session_id)
                 connection.execute(text(session_sql), {"session_id": session_id})
                 connection.execute(
                     text(membership_sql), {"session_id": session_id, "seq": event["seq"]}
                 )
             return disposition
+
+    @staticmethod
+    def _replace_previous_sessions(connection: Connection, session_id: str) -> None:
+        """Drop earlier sessions' links and snapshots when a new session first appears.
+
+        Stored Stage 2 events in ``online_events`` are kept, so the combined view is unchanged.
+        """
+        known = connection.execute(
+            text("SELECT 1 FROM replay_sessions WHERE session_id = :session_id"),
+            {"session_id": session_id},
+        ).first()
+        if known is not None:
+            return
+        params = {"session_id": session_id}
+        connection.execute(
+            text("DELETE FROM replay_session_events WHERE session_id <> :session_id"), params
+        )
+        connection.execute(
+            text("DELETE FROM replay_trip_snapshots WHERE session_id <> :session_id"), params
+        )
+        removed = connection.execute(
+            text("DELETE FROM replay_sessions WHERE session_id <> :session_id"), params
+        ).rowcount
+        if removed:
+            LOGGER.info("New replay session %s replaced %d earlier session(s)", session_id, removed)
 
     def quarantine_payload(
         self,

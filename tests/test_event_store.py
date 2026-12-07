@@ -130,6 +130,35 @@ class EventStoreTests(unittest.TestCase):
             ).all()
         self.assertEqual(memberships, [(first, STAGE2_SEQUENCE_START), (second, STAGE2_SEQUENCE_START)])
 
+    def test_single_session_mode_replaces_earlier_sessions_but_keeps_events(self):
+        with self.engine.begin() as connection:
+            connection.execute(text(
+                "CREATE TABLE replay_trip_snapshots (snapshot_id TEXT PRIMARY KEY, session_id TEXT NOT NULL)"
+            ))
+        store = EventStore(self.engine, {"JC115"}, single_session=True)
+        first = "11111111-1111-4111-8111-111111111111"
+        second = "22222222-2222-4222-8222-222222222222"
+        events = [json.dumps(self.event(STAGE2_SEQUENCE_START + i)).encode() for i in range(2)]
+        for payload in events:
+            self.assertEqual(store.ingest_session(payload, session_id=first, topic="test"), "stored")
+        with self.engine.begin() as connection:
+            connection.execute(text("INSERT INTO replay_trip_snapshots VALUES ('s1', :s)"), {"s": first})
+
+        # Redelivery within the same session never removes it.
+        self.assertEqual(store.ingest_session(events[0], session_id=first, topic="test"), "duplicate")
+        self.assertEqual(store.ingest_session(events[0], session_id=second, topic="test"), "duplicate")
+
+        with self.engine.connect() as connection:
+            self.assertEqual(
+                connection.execute(text("SELECT session_id FROM replay_sessions")).scalars().all(), [second]
+            )
+            self.assertEqual(
+                connection.execute(text("SELECT session_id, seq FROM replay_session_events")).all(),
+                [(second, STAGE2_SEQUENCE_START)],
+            )
+            self.assertEqual(connection.execute(text("SELECT COUNT(*) FROM replay_trip_snapshots")).scalar_one(), 0)
+            self.assertEqual(connection.execute(text("SELECT COUNT(*) FROM online_events")).scalar_one(), 2)
+
     def test_mysql_duplicate_detection_does_not_depend_on_rowcount(self):
         payload = json.dumps(self.event(), separators=(",", ":"))
 

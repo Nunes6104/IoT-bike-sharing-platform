@@ -76,6 +76,7 @@ services:
       API_CERT_FILE: /run/bike-certs/server.crt
       API_KEY_FILE: /run/bike-certs/server.key
       PROCESSOR_READY_FILE: /tmp/processor-ready
+      REPLAY_SINGLE_SESSION: "${REPLAY_SINGLE_SESSION:-true}"
     volumes:
       - ./dataset-IdC-2627:/app/dataset-IdC-2627:ro
       - ./.local/mysql/db-user.password:/run/bike-secrets/db-user.password:ro
